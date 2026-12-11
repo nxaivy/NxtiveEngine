@@ -121,7 +121,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             fovY: 52 * .pi / 180, aspect: aspect, near: 0.1, far: 100)
         let cameraVP = cameraProjection * cameraView
 
-        let lightPosition = -lightDirection * 22
+        let lightPosition = lightDirection * 22
         let lightView = Self.lookAt(
             eye: lightPosition,
             target: SIMD3<Float>(0, 0, 0),
