@@ -63,7 +63,14 @@ final class Renderer: NSObject, MTKViewDelegate {
               let noisePipeline = try? device.makeComputePipelineState(function: noiseFunction) else {
             fatalError("Cloud noise pipeline initialization failed")
         }
-        let noiseDescriptor = MTLTextureDescriptor.texture3DDescriptor(pixelFormat: .rgba8Unorm, width: 64, height: 64, depth: 64, mipmapped: false)
+        let noiseDescriptor = MTLTextureDescriptor()
+        noiseDescriptor.textureType = .type3D
+        noiseDescriptor.pixelFormat = .rgba8Unorm
+        noiseDescriptor.width = 64
+        noiseDescriptor.height = 64
+        noiseDescriptor.depth = 64
+        noiseDescriptor.mipmapLevelCount = 1
+        noiseDescriptor.sampleCount = 1
         noiseDescriptor.usage = [.shaderRead, .shaderWrite]
         noiseDescriptor.storageMode = .private
         guard let noiseTexture = device.makeTexture(descriptor: noiseDescriptor) else { fatalError("Cloud noise texture initialization failed") }
