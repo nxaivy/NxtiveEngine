@@ -36,6 +36,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let vertices: MTLBuffer
     private let shadowTexture: MTLTexture
     private let cloudNoiseTexture: MTLTexture
+    private let curlNoiseTexture: MTLTexture
+    private let weatherMapTexture: MTLTexture
     private let cloudNoiseSampler: MTLSamplerState
     private let downsamplePipeline: MTLComputePipelineState
     private let upsamplePipeline: MTLComputePipelineState
@@ -98,21 +100,45 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.postSampler = postSampler
 
         guard let noiseFunction = library.makeFunction(name: "generateCloudNoise"),
-              let noisePipeline = try? device.makeComputePipelineState(function: noiseFunction) else {
+              let curlFunction = library.makeFunction(name: "generateCurlNoise"),
+              let weatherFunction = library.makeFunction(name: "generateWeatherMap"),
+              let noisePipeline = try? device.makeComputePipelineState(function: noiseFunction),
+              let curlPipeline = try? device.makeComputePipelineState(function: curlFunction),
+              let weatherPipeline = try? device.makeComputePipelineState(function: weatherFunction) else {
             fatalError("Cloud noise pipeline initialization failed")
         }
         let noiseDescriptor = MTLTextureDescriptor()
         noiseDescriptor.textureType = .type3D
         noiseDescriptor.pixelFormat = .rgba8Unorm
-        noiseDescriptor.width = 64
-        noiseDescriptor.height = 64
-        noiseDescriptor.depth = 64
+        noiseDescriptor.width = 128
+        noiseDescriptor.height = 128
+        noiseDescriptor.depth = 128
         noiseDescriptor.mipmapLevelCount = 1
         noiseDescriptor.sampleCount = 1
         noiseDescriptor.usage = [.shaderRead, .shaderWrite]
         noiseDescriptor.storageMode = .private
         guard let noiseTexture = device.makeTexture(descriptor: noiseDescriptor) else { fatalError("Cloud noise texture initialization failed") }
         self.cloudNoiseTexture = noiseTexture
+
+        let curlDescriptor = MTLTextureDescriptor()
+        curlDescriptor.textureType = .type3D
+        curlDescriptor.pixelFormat = .rgba8Unorm
+        curlDescriptor.width = 32
+        curlDescriptor.height = 32
+        curlDescriptor.depth = 32
+        curlDescriptor.mipmapLevelCount = 1
+        curlDescriptor.sampleCount = 1
+        curlDescriptor.usage = [.shaderRead, .shaderWrite]
+        curlDescriptor.storageMode = .private
+        guard let curlTexture = device.makeTexture(descriptor: curlDescriptor) else { fatalError("Curl noise texture initialization failed") }
+        self.curlNoiseTexture = curlTexture
+
+        let weatherDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1024, height: 1024, mipmapped: false)
+        weatherDescriptor.usage = [.shaderRead, .shaderWrite]
+        weatherDescriptor.storageMode = .private
+        guard let weatherTexture = device.makeTexture(descriptor: weatherDescriptor) else { fatalError("Weather map initialization failed") }
+        self.weatherMapTexture = weatherTexture
+
         let noiseSamplerDescriptor = MTLSamplerDescriptor()
         noiseSamplerDescriptor.minFilter = .linear
         noiseSamplerDescriptor.magFilter = .linear
@@ -214,7 +240,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         noiseEncoder.setTexture(noiseTexture, index: 0)
         let threadWidth = noisePipeline.threadExecutionWidth
         let threadHeight = max(1, noisePipeline.maxTotalThreadsPerThreadgroup / threadWidth)
-        noiseEncoder.dispatchThreads(MTLSize(width: 64, height: 64, depth: 64),
+        noiseEncoder.dispatchThreads(MTLSize(width: 128, height: 128, depth: 128),
+                                     threadsPerThreadgroup: MTLSize(width: threadWidth, height: threadHeight, depth: 1))
+        noiseEncoder.setComputePipelineState(curlPipeline)
+        noiseEncoder.setTexture(curlTexture, index: 0)
+        noiseEncoder.dispatchThreads(MTLSize(width: 32, height: 32, depth: 32),
+                                     threadsPerThreadgroup: MTLSize(width: threadWidth, height: threadHeight, depth: 1))
+        noiseEncoder.setComputePipelineState(weatherPipeline)
+        noiseEncoder.setTexture(weatherTexture, index: 0)
+        noiseEncoder.dispatchThreads(MTLSize(width: 1024, height: 1024, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: threadWidth, height: threadHeight, depth: 1))
         noiseEncoder.endEncoding()
         noiseCommand.commit()
@@ -344,6 +378,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 encoder.setCullMode(.none)
                 encoder.setFragmentBytes(&skyUniforms, length: MemoryLayout<SkyUniforms>.stride, index: 0)
                 encoder.setFragmentTexture(cloudNoiseTexture, index: 0)
+                encoder.setFragmentTexture(curlNoiseTexture, index: 1)
+                encoder.setFragmentTexture(weatherMapTexture, index: 2)
                 encoder.setFragmentSamplerState(cloudNoiseSampler, index: 0)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
