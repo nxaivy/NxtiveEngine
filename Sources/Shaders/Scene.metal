@@ -224,8 +224,6 @@ fragment float4 sceneFragment(
     float3 atmosphere = float3(0.61, 0.73, 0.84);
     color = mix(color, atmosphere, fog);
 
-    // Soft filmic shoulder keeps sunlit faces from clipping while retaining contrast.
-    color = color / (1.0 + color);
     return float4(color, 1.0);
 }
 
@@ -277,7 +275,9 @@ kernel void bloomUpsample(texture2d<float, access::sample> low [[texture(0)]],
     tent += high.sample(linearSampler,uv-texel).rgb * 0.5;
     tent += high.sample(linearSampler,uv+float2(texel.x,-texel.y)).rgb * 0.5;
     tent += high.sample(linearSampler,uv+float2(-texel.x,texel.y)).rgb * 0.5;
-    float3 bloom = tent / 10.0 + low.sample(linearSampler,uv).rgb;
+    float3 base = low.sample(linearSampler,uv).rgb;
+    float3 bloom = (low.get_width() == output.get_width() && high.get_width() == output.get_width())
+        ? base : tent / 10.0 + base;
     output.write(float4(bloom,1.0),gid);
 }
 
