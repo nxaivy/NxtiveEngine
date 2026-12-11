@@ -210,8 +210,11 @@ fragment float4 sceneFragment(
 
     // Atmospheric perspective: distant surfaces gradually lose contrast into the horizon haze.
     float cameraDistance = distance(in.worldPosition, uniforms.cameraPosition.xyz);
-    float fog = smoothstep(24.0, 75.0, cameraDistance) * 0.42;
-    float3 atmosphere = float3(0.57, 0.70, 0.82);
+    // Height-aware exponential fog: denser near the ground, fading naturally with elevation.
+    float heightFalloff = exp(-max(in.worldPosition.y, 0.0) * 0.055);
+    float fogAmount = 1.0 - exp(-cameraDistance * 0.012 * heightFalloff);
+    float fog = clamp(fogAmount * 0.78, 0.0, 0.62);
+    float3 atmosphere = float3(0.61, 0.73, 0.84);
     color = mix(color, atmosphere, fog);
 
     // Soft filmic shoulder keeps sunlit faces from clipping while retaining contrast.
