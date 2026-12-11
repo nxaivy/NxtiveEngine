@@ -10,6 +10,7 @@ struct FrameUniforms {
     float4x4 model;
     float4x4 lightViewProjection;
     float4 lightDirection;
+    float4 cameraPosition;
 };
 struct SceneOut {
     float4 position [[position]];
@@ -93,10 +94,12 @@ float noise3D(float3 p) {
     return mix(z0,z1,f.z);
 }
 float cloudDensity(float3 p, texture3d<float> volume, sampler volumeSampler) {
- float3 uvw=fract(p*float3(0.0042,0.030,0.0042));
+ // Keep the volume close to isotropic; the old 7x vertical stretch caused ribbon-like clouds.
+ float3 uvw=fract(p*float3(0.012,0.030,0.012));
  float4 n=volume.sample(volumeSampler,uvw);
  float worley=n.g*0.625+n.b*0.25+n.a*0.125;
- float shape=n.r-(1.0-worley)*0.34;
+ float detail=n.b*0.65+n.a*0.35;
+ float shape=n.r-(1.0-worley)*0.28-(1.0-detail)*0.075;
  float h=clamp((p.y-16.0)/16.0,0.0,1.0);
  float vertical=smoothstep(0.015,0.16,h)*(1.0-smoothstep(0.68,1.0,h));
  return smoothstep(0.43,0.62,shape)*vertical;
@@ -119,8 +122,12 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
     float miePhase = (1.0 - g*g) / pow(max(1.0 + g*g - 2.0*g*mu, 0.025), 1.5);
     float sunScatter = rayleighPhase * 0.025 + miePhase * 0.0018;
     sky += float3(1.0, 0.72, 0.43) * sunScatter;
-    float disk = smoothstep(cos(0.009), cos(0.004), mu);
-    sky = mix(sky, float3(1.0, 0.91, 0.76), disk);
+    // Stable sun disk plus a broad atmospheric aureole (the old reversed smoothstep was undefined).
+    float disk = 1.0 - smoothstep(cos(0.004), cos(0.010), mu);
+    float innerGlow = exp(-max(1.0 - mu, 0.0) * 1500.0);
+    float outerGlow = exp(-max(1.0 - mu, 0.0) * 95.0);
+    sky += float3(1.0, 0.78, 0.52) * (innerGlow * 0.22 + outerGlow * 0.075);
+    sky = mix(sky, float3(1.0, 0.94, 0.82), disk);
 
     // True 3D cloud volume: intersect a finite cloud slab, then integrate density along the view ray.
     if (ray.y > 0.015) {
@@ -132,7 +139,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
         float tExit = max(t0, t1);
         if (tExit > tEnter && tEnter < 900.0) {
             float segmentLength = min(tExit - tEnter, 900.0);
-            constexpr int viewSteps = 32;
+            constexpr int viewSteps = 48;
             float stepLength = segmentLength / float(viewSteps);
             float transmittance = 1.0;
             float3 cloudRadiance = float3(0.0);
@@ -143,13 +150,18 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
                 float3 samplePosition = uniforms.cameraPosition.xyz + ray * t;
                 float density = cloudDensity(samplePosition, cloudNoise, cloudNoiseSampler);
                 if (density > 0.002) {
-                    // Two short sunward density probes approximate volumetric self-shadowing.
-                    float lightDensity = ((i & 1) == 0) ? cloudDensity(samplePosition + sunDir * 3.2, cloudNoise, cloudNoiseSampler) : 0.0;
+                    // Multi-distance sun probes produce more believable cloud self-shadowing and silver lining.
+                    float lightDensity = 0.0;
+                    lightDensity += cloudDensity(samplePosition + sunDir * 2.5, cloudNoise, cloudNoiseSampler) * 0.50;
+                    lightDensity += cloudDensity(samplePosition + sunDir * 6.0, cloudNoise, cloudNoiseSampler) * 0.32;
+                    lightDensity += cloudDensity(samplePosition + sunDir * 11.0, cloudNoise, cloudNoiseSampler) * 0.18;
                     float powder = 1.0 - exp(-density * 1.8);
-                    float sunVisibility = exp(-lightDensity * 1.25);
+                    float sunVisibility = exp(-lightDensity * 1.65);
                     float3 ambientLight = float3(0.43, 0.52, 0.65);
-                    float3 directLight = sunColor * (0.28 + 0.92 * phase) * sunVisibility;
-                    float3 lighting = ambientLight * 0.72 + directLight;
+                    float forwardScatter = pow(max(dot(ray, sunDir), 0.0), 10.0);
+                    float3 directLight = sunColor * (0.22 + 0.88 * phase + 0.32 * forwardScatter) * sunVisibility;
+                    float3 silverLining = sunColor * pow(1.0 - sunVisibility, 2.0) * 0.12;
+                    float3 lighting = ambientLight * 0.72 + directLight + silverLining;
                     float alpha = 1.0 - exp(-density * stepLength * 0.075);
                     cloudRadiance += transmittance * alpha * min(lighting, float3(1.18)) * mix(float3(0.78), float3(1.0), powder);
                     transmittance *= (1.0 - alpha);
@@ -195,6 +207,12 @@ fragment float4 sceneFragment(
     float3 direct = sunColor * ndotl * shadow * 1.35;
     float3 ambient = skyIrradiance * 0.72;
     float3 color = albedo * (ambient + direct);
+
+    // Atmospheric perspective: distant surfaces gradually lose contrast into the horizon haze.
+    float cameraDistance = distance(in.worldPosition, uniforms.cameraPosition.xyz);
+    float fog = smoothstep(24.0, 75.0, cameraDistance) * 0.42;
+    float3 atmosphere = float3(0.57, 0.70, 0.82);
+    color = mix(color, atmosphere, fog);
 
     // Soft filmic shoulder keeps sunlit faces from clipping while retaining contrast.
     color = color / (1.0 + color);
