@@ -230,12 +230,15 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
                         float height=saturate((pos.y-cloudBase)/(cloudTop-cloudBase));
                         float opticalDepth=0.0;
                         float golden=2.39996323;
+                        float3 helper=abs(sunDir.y)<0.94 ? float3(0.0,1.0,0.0) : float3(1.0,0.0,0.0);
+                        float3 coneTangent=normalize(cross(sunDir,helper));
+                        float3 coneBitangent=normalize(cross(sunDir,coneTangent));
                         for(int k=0;k<5;++k) {
                             float fk=float(k)+0.5;
-                            float radius=0.12+0.055*fk;
+                            float radius=(0.10+0.045*fk)*fk;
                             float angle=golden*fk;
-                            float3 offset=float3(cos(angle)*radius,0.22*fk,sin(angle)*radius);
-                            float3 lightPos=pos+sunDir*(2.0+fk*2.2)+offset*8.0;
+                            float3 coneOffset=(coneTangent*cos(angle)+coneBitangent*sin(angle))*radius;
+                            float3 lightPos=pos+sunDir*(2.0+fk*2.2)+coneOffset;
                             float ld=cloudDensity(lightPos,cloudNoise,curlNoise,weatherMap,cloudNoiseSampler,cloudNoiseSampler);
                             opticalDepth+=ld*(1.0+0.12*fk);
                         }
@@ -246,14 +249,18 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
                         float multi2=exp(-opticalDepth*2.35)*0.22;
                         float multi3=exp(-opticalDepth*3.4)*0.10;
                         float multiScatter=multi0+multi1+multi2+multi3;
-                        float3 ambient=mix(float3(0.22,0.27,0.34),float3(0.50,0.57,0.66),height);
-                        float groundBounce=(1.0-height)*0.18;
-                        float ao=0.55+0.45*saturate(height*1.35);
-                        float3 direct=sunColor*(0.16+phase*0.19)*sunVisibility*multiScatter;
-                        float3 silver=sunColor*pow(1.0-sunVisibility,2.0)*0.10;
-                        float3 lighting=(ambient*ao+direct+silver+float3(0.48,0.31,0.19)*groundBounce)*(0.82+0.18*pow(1.0-sunVisibility,2.0));
+                        half h16=half(height);
+                        half visibility16=half(sunVisibility);
+                        half phase16=half(phase);
+                        half3 ambient16=mix(half3(0.22h,0.27h,0.34h),half3(0.50h,0.57h,0.66h),h16);
+                        half groundBounce16=(1.0h-h16)*0.18h;
+                        half ao16=0.55h+0.45h*saturate(h16*1.35h);
+                        half scatter16=half(multiScatter);
+                        half3 direct16=half3(sunColor)*(0.16h+phase16*0.19h)*visibility16*scatter16;
+                        half3 silver16=half3(sunColor)*pow(1.0h-visibility16,2.0h)*0.10h;
+                        half3 lighting16=(ambient16*ao16+direct16+silver16+half3(0.48h,0.31h,0.19h)*groundBounce16)*(0.82h+0.18h*pow(1.0h-visibility16,2.0h));
                         float alpha=1.0-exp(-density*stepLength*0.075);
-                        radiance+=transmittance*alpha*min(lighting,float3(1.1))*mix(0.78,1.0,pow(powder,0.45));
+                        radiance+=transmittance*alpha*float3(min(lighting16,half3(1.1h)))*mix(0.78,1.0,pow(powder,0.45));
                         transmittance*=1.0-alpha;
                         if(transmittance<0.01) break;
                     }
