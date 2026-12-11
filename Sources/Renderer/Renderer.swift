@@ -34,6 +34,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let shadowSampler: MTLSamplerState
     private let vertices: MTLBuffer
     private let shadowTexture: MTLTexture
+    private let cloudNoiseTexture: MTLTexture
+    private let cloudNoiseSampler: MTLSamplerState
     private let vertexCount: Int
     private let lightDirection = simd_normalize(SIMD3<Float>(-0.48, 0.82, -0.31))
     private let cameraLock = NSLock()
