@@ -132,7 +132,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
         float tExit = max(t0, t1);
         if (tExit > tEnter && tEnter < 900.0) {
             float segmentLength = min(tExit - tEnter, 900.0);
-            constexpr int viewSteps = 36;
+            constexpr int viewSteps = 32;
             float stepLength = segmentLength / float(viewSteps);
             float transmittance = 1.0;
             float3 cloudRadiance = float3(0.0);
@@ -144,7 +144,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
                 float density = cloudDensity(samplePosition, cloudNoise, cloudNoiseSampler);
                 if (density > 0.002) {
                     // Two short sunward density probes approximate volumetric self-shadowing.
-                    float lightDensity = cloudDensity(samplePosition + sunDir * 3.2, cloudNoise, cloudNoiseSampler);
+                    float lightDensity = ((i & 1) == 0) ? cloudDensity(samplePosition + sunDir * 3.2, cloudNoise, cloudNoiseSampler) : 0.0;
                     float powder = 1.0 - exp(-density * 1.8);
                     float sunVisibility = exp(-lightDensity * 1.25);
                     float3 ambientLight = float3(0.43, 0.52, 0.65);
