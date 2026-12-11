@@ -26,9 +26,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let mainPipeline: MTLRenderPipelineState
-    private let skyPipeline: MTLRenderPipelineState
+    private let skyPipeline: MTLRenderPipelineState?
     private let shadowPipeline: MTLRenderPipelineState
-    private let skyDepthState: MTLDepthStencilState
+    private let skyDepthState: MTLDepthStencilState?
     private let depthState: MTLDepthStencilState
     private let shadowDepthState: MTLDepthStencilState
     private let shadowSampler: MTLSamplerState
@@ -93,10 +93,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         skyDescriptor.fragmentFunction = skyFragment
         skyDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
         skyDescriptor.depthAttachmentPixelFormat = .depth32Float
-        guard let skyPipeline = try? device.makeRenderPipelineState(descriptor: skyDescriptor) else {
-            fatalError("Metal sky pipeline initialization failed")
+        do {
+            self.skyPipeline = try device.makeRenderPipelineState(descriptor: skyDescriptor)
+        } catch {
+            NSLog("NxtiveEngine: sky pipeline unavailable: %@", error.localizedDescription)
+            self.skyPipeline = nil
         }
-        self.skyPipeline = skyPipeline
 
         let shadowDescriptorPipeline = MTLRenderPipelineDescriptor()
         shadowDescriptorPipeline.label = "Directional shadow-map pipeline"
@@ -120,10 +122,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let skyDepthDescriptor = MTLDepthStencilDescriptor()
         skyDepthDescriptor.depthCompareFunction = .always
         skyDepthDescriptor.isDepthWriteEnabled = false
-        guard let skyDepthState = device.makeDepthStencilState(descriptor: skyDepthDescriptor) else {
-            fatalError("Metal sky depth state initialization failed")
+        self.skyDepthState = device.makeDepthStencilState(descriptor: skyDepthDescriptor)
+        if self.skyDepthState == nil {
+            NSLog("NxtiveEngine: sky depth state unavailable")
         }
-        self.skyDepthState = skyDepthState
 
         let samplerDescriptor = MTLSamplerDescriptor()
         samplerDescriptor.minFilter = .linear
@@ -231,11 +233,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         mainPass.colorAttachments[0].clearColor = MTLClearColor(red: 0.49, green: 0.68, blue: 0.82, alpha: 1)
         if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: mainPass) {
             encoder.label = "Sky and lit scene pass"
-            encoder.setRenderPipelineState(skyPipeline)
-            encoder.setDepthStencilState(skyDepthState)
-            encoder.setCullMode(.none)
-            encoder.setFragmentBytes(&skyUniforms, length: MemoryLayout<SkyUniforms>.stride, index: 0)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            if let skyPipeline, let skyDepthState {
+                encoder.setRenderPipelineState(skyPipeline)
+                encoder.setDepthStencilState(skyDepthState)
+                encoder.setCullMode(.none)
+                encoder.setFragmentBytes(&skyUniforms, length: MemoryLayout<SkyUniforms>.stride, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
 
             encoder.setRenderPipelineState(mainPipeline)
             encoder.setDepthStencilState(depthState)
