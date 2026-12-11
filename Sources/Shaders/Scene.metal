@@ -47,34 +47,6 @@ vertex SkyOut skyVertex(uint vertexID [[vertex_id]]) {
     return out;
 }
 
-float2 gradient2(float2 p) {
-    float a = fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453) * 6.2831853;
-    return float2(cos(a), sin(a));
-}
-float gradientNoise(float2 p) {
-    float2 i = floor(p);
-    float2 f = fract(p);
-    float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    float n00 = dot(gradient2(i), f);
-    float n10 = dot(gradient2(i + float2(1,0)), f - float2(1,0));
-    float n01 = dot(gradient2(i + float2(0,1)), f - float2(0,1));
-    float n11 = dot(gradient2(i + float2(1,1)), f - float2(1,1));
-    return 0.5 + 0.5 * mix(mix(n00,n10,u.x), mix(n01,n11,u.x),u.y) * 1.4142;
-}
-float cloudFBM(float2 p) {
-    float sum = 0.0;
-    float amplitude = 0.5;
-    float normalization = 0.0;
-    for (uint i=0; i<6; ++i) {
-        sum += gradientNoise(p) * amplitude;
-        normalization += amplitude;
-        p = p * 2.02 + float2(17.13, 9.21);
-        amplitude *= 0.5;
-    }
-    return sum / normalization;
-}
-
-
 float hash3(float3 p) {
     p = fract(p * 0.3183099 + float3(0.1, 0.2, 0.3));
     p *= 17.0;
