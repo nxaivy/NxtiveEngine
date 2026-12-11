@@ -14,6 +14,7 @@ private struct FrameUniforms {
     var model: simd_float4x4
     var lightViewProjection: simd_float4x4
     var lightDirection: SIMD4<Float>
+    var cameraPosition: SIMD4<Float>
 }
 
 private struct SkyUniforms {
@@ -296,7 +297,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 modelViewProjection: cameraVP * planeModel,
                 model: planeModel,
                 lightViewProjection: lightVP,
-                lightDirection: SIMD4<Float>(lightDirection.x, lightDirection.y, lightDirection.z, 0))
+                lightDirection: SIMD4<Float>(lightDirection.x, lightDirection.y, lightDirection.z, 0),
+                cameraPosition: SIMD4<Float>(cameraEye.x, cameraEye.y, cameraEye.z, 1))
             encoder.setVertexBytes(&planeUniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             encoder.setFragmentBytes(&planeUniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
