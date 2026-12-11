@@ -47,6 +47,30 @@ vertex SkyOut skyVertex(uint vertexID [[vertex_id]]) {
     return out;
 }
 
+inline int wrapIndex(int v, int period) { int r = v % period; return r < 0 ? r + period : r; }
+inline float cellHash(int3 c, int period) { c = int3(wrapIndex(c.x,period),wrapIndex(c.y,period),wrapIndex(c.z,period)); return fract(sin(dot(float3(c),float3(127.1,311.7,74.7)))*43758.5453); }
+inline float valueNoise3D(float3 p, int frequency) {
+ float3 g=p*float(frequency); int3 i=int3(floor(g)); float3 f=fract(g); f=f*f*(3.0-2.0*f);
+ float a=mix(cellHash(i,frequency),cellHash(i+int3(1,0,0),frequency),f.x);
+ float b=mix(cellHash(i+int3(0,1,0),frequency),cellHash(i+int3(1,1,0),frequency),f.x);
+ float c=mix(cellHash(i+int3(0,0,1),frequency),cellHash(i+int3(1,0,1),frequency),f.x);
+ float d=mix(cellHash(i+int3(0,1,1),frequency),cellHash(i+int3(1,1,1),frequency),f.x);
+ return mix(mix(a,b,f.y),mix(c,d,f.y),f.z);
+}
+inline float worley3D(float3 p, int frequency) {
+ float3 g=p*float(frequency); int3 base=int3(floor(g)); float nearest=10.0;
+ for(int z=-1;z<=1;++z) for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x) {
+  int3 cell=base+int3(x,y,z);
+  float3 feature=float3(cellHash(cell+int3(17,3,11),frequency),cellHash(cell+int3(29,7,19),frequency),cellHash(cell+int3(43,13,23),frequency));
+  float3 delta=float3(cell)+feature-g; nearest=min(nearest,dot(delta,delta));
+ } return 1.0-saturate(sqrt(nearest)*0.57735);
+}
+kernel void generateCloudNoise(texture3d<float, access::write> output [[texture(0)]], uint3 gid [[thread_position_in_grid]]) {
+ if(gid.x>=output.get_width()||gid.y>=output.get_height()||gid.z>=output.get_depth()) return;
+ float3 p=(float3(gid)+0.5)/float3(output.get_width(),output.get_height(),output.get_depth());
+ float perlin=valueNoise3D(p,4)*0.57+valueNoise3D(p,8)*0.29+valueNoise3D(p,16)*0.14;
+ output.write(float4(perlin,worley3D(p,8),worley3D(p,16),worley3D(p,32)),gid);
+}
 float hash3(float3 p) {
     p = fract(p * 0.1031);
     p += dot(p, p.yzx + 33.33);
@@ -68,32 +92,17 @@ float noise3D(float3 p) {
     float z1 = mix(mix(n001,n101,f.x), mix(n011,n111,f.x), f.y);
     return mix(z0,z1,f.z);
 }
-float cloudDensity(float3 p, bool detailed) {
-    // Low-frequency domain warping creates broad, connected cloud masses.
-    float3 q = p * float3(0.105, 0.19, 0.105);
-    float3 warp = float3(
-        noise3D(q * 0.72 + 7.1),
-        noise3D(q * 0.72 + 19.4),
-        noise3D(q * 0.72 + 37.8)
-    ) - 0.5;
-    q += warp * 0.72;
-
-    float base = noise3D(q);
-    float billows = noise3D(q * 2.15 + 11.7);
-    float detailShape = noise3D(q * 4.3 + 29.1);
-    float broad = base * 0.58 + billows * 0.29 + detailShape * 0.13;
-    float erosion = detailed ? noise3D(q * 7.2 + 51.6) : 0.52;
-
-    // A taller, softer vertical profile avoids a hard horizontal cloud sheet.
-    float height = clamp((p.y - 30.0) / 14.0, 0.0, 1.0);
-    float vertical = smoothstep(0.0, 0.12, height)
-                   * (1.0 - smoothstep(0.72, 1.0, height));
-    float coverage = smoothstep(0.47, 0.66, broad);
-    float shape = coverage - (1.0 - erosion) * (detailed ? 0.19 : 0.10);
-    return smoothstep(0.22, 0.78, shape) * vertical;
+float cloudDensity(float3 p, texture3d<float> volume, sampler volumeSampler) {
+ float3 uvw=fract(p*float3(0.0042,0.030,0.0042));
+ float4 n=volume.sample(volumeSampler,uvw);
+ float worley=n.g*0.625+n.b*0.25+n.a*0.125;
+ float shape=n.r-(1.0-worley)*0.34;
+ float h=clamp((p.y-16.0)/16.0,0.0,1.0);
+ float vertical=smoothstep(0.015,0.16,h)*(1.0-smoothstep(0.68,1.0,h));
+ return smoothstep(0.43,0.62,shape)*vertical;
 }
 
-fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &uniforms [[buffer(0)]]) {
+fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &uniforms [[buffer(0)]], texture3d<float> cloudNoise [[texture(0)]], sampler cloudNoiseSampler [[sampler(0)]]) {
     float4 farPoint = uniforms.inverseViewProjection * float4(in.ndc, 1.0, 1.0);
     float3 worldPoint = farPoint.xyz / max(abs(farPoint.w), 0.00001) * sign(farPoint.w);
     float3 ray = normalize(worldPoint - uniforms.cameraPosition.xyz);
@@ -115,15 +124,15 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
 
     // True 3D cloud volume: intersect a finite cloud slab, then integrate density along the view ray.
     if (ray.y > 0.015) {
-        constexpr float cloudBase = 30.0;
-        constexpr float cloudTop = 44.0;
+        constexpr float cloudBase = 16.0;
+        constexpr float cloudTop = 32.0;
         float t0 = (cloudBase - uniforms.cameraPosition.y) / ray.y;
         float t1 = (cloudTop - uniforms.cameraPosition.y) / ray.y;
         float tEnter = max(min(t0, t1), 0.0);
         float tExit = max(t0, t1);
-        if (tExit > tEnter && tEnter < 180.0) {
-            float segmentLength = min(tExit - tEnter, 180.0);
-            constexpr int viewSteps = 24;
+        if (tExit > tEnter && tEnter < 900.0) {
+            float segmentLength = min(tExit - tEnter, 900.0);
+            constexpr int viewSteps = 36;
             float stepLength = segmentLength / float(viewSteps);
             float transmittance = 1.0;
             float3 cloudRadiance = float3(0.0);
@@ -132,17 +141,16 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
             for (int i = 0; i < viewSteps; ++i) {
                 float t = tEnter + (float(i) + 0.5) * stepLength;
                 float3 samplePosition = uniforms.cameraPosition.xyz + ray * t;
-                float density = cloudDensity(samplePosition, true);
+                float density = cloudDensity(samplePosition, cloudNoise, cloudNoiseSampler);
                 if (density > 0.002) {
                     // Two short sunward density probes approximate volumetric self-shadowing.
-                    float lightDensity = cloudDensity(samplePosition + sunDir * 1.8, false)
-                                       + cloudDensity(samplePosition + sunDir * 3.8, false);
+                    float lightDensity = cloudDensity(samplePosition + sunDir * 3.2, cloudNoise, cloudNoiseSampler);
                     float powder = 1.0 - exp(-density * 1.8);
                     float sunVisibility = exp(-lightDensity * 1.25);
                     float3 ambientLight = float3(0.43, 0.52, 0.65);
                     float3 directLight = sunColor * (0.28 + 0.92 * phase) * sunVisibility;
                     float3 lighting = ambientLight * 0.72 + directLight;
-                    float alpha = 1.0 - exp(-density * stepLength * 0.115);
+                    float alpha = 1.0 - exp(-density * stepLength * 0.075);
                     cloudRadiance += transmittance * alpha * min(lighting, float3(1.18)) * mix(float3(0.78), float3(1.0), powder);
                     transmittance *= (1.0 - alpha);
                     if (transmittance < 0.025) break;
