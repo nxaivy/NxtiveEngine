@@ -72,6 +72,35 @@ kernel void generateCloudNoise(texture3d<float, access::write> output [[texture(
  float perlin=valueNoise3D(p,4)*0.57+valueNoise3D(p,8)*0.29+valueNoise3D(p,16)*0.14;
  output.write(float4(perlin,worley3D(p,8),worley3D(p,16),worley3D(p,32)),gid);
 }
+
+kernel void generateCurlNoise(texture3d<float, access::write> output [[texture(0)]], uint3 gid [[thread_position_in_grid]]) {
+    if (gid.x >= output.get_width() || gid.y >= output.get_height() || gid.z >= output.get_depth()) return;
+    float3 p = (float3(gid) + 0.5) / float3(output.get_width(), output.get_height(), output.get_depth());
+    float e = 1.0 / 32.0;
+    float3 v = float3(
+        noise3D(p * 5.0 + float3(11.0, 0.0, 0.0)),
+        noise3D(p * 5.0 + float3(0.0, 23.0, 0.0)),
+        noise3D(p * 5.0 + float3(0.0, 0.0, 37.0)));
+    float3 curl = float3(
+        (noise3D((p + float3(0,e,0))*5.0 + float3(0,0,37.0)) - noise3D((p-float3(0,e,0))*5.0 + float3(0,0,37.0))) -
+        (noise3D((p + float3(0,0,e))*5.0 + float3(0,23.0,0)) - noise3D((p-float3(0,0,e))*5.0 + float3(0,23.0,0))),
+        (noise3D((p + float3(0,0,e))*5.0 + float3(11.0,0,0)) - noise3D((p-float3(0,0,e))*5.0 + float3(11.0,0,0))) -
+        (noise3D((p + float3(e,0,0))*5.0 + float3(0,0,37.0)) - noise3D((p-float3(e,0,0))*5.0 + float3(0,0,37.0))),
+        (noise3D((p + float3(e,0,0))*5.0 + float3(0,23.0,0)) - noise3D((p-float3(e,0,0))*5.0 + float3(0,23.0,0))) -
+        (noise3D((p + float3(0,e,0))*5.0 + float3(11.0,0,0)) - noise3D((p-float3(0,e,0))*5.0 + float3(11.0,0,0))));
+    output.write(float4(normalize(curl + 1e-4) * 0.5 + 0.5, 1.0), gid);
+}
+kernel void generateWeatherMap(texture2d<float, access::write> output [[texture(0)]], uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
+    float2 uv = (float2(gid) + 0.5) / float2(output.get_width(), output.get_height());
+    float2 p = uv * 8.0;
+    float2 warp = float2(noise3D(float3(p * 0.7, 3.1)), noise3D(float3(p * 0.7 + 19.7, 8.2))) - 0.5;
+    float broad = noise3D(float3((p + warp * 1.8) * 0.42, 17.0));
+    float detail = noise3D(float3((p + warp * 1.8) * 1.15, 29.0));
+    float type = noise3D(float3((p + warp) * 0.31, 43.0));
+    output.write(float4(saturate(broad * 0.78 + detail * 0.22), saturate(detail), type, 1.0), gid);
+}
+
 float hash3(float3 p) {
     p = fract(p * 0.1031);
     p += dot(p, p.yzx + 33.33);
@@ -93,123 +122,137 @@ float noise3D(float3 p) {
     float z1 = mix(mix(n001,n101,f.x), mix(n011,n111,f.x), f.y);
     return mix(z0,z1,f.z);
 }
-float cloudDensity(float3 p, texture3d<float> volume, sampler volumeSampler) {
-    float2 xz = p.xz;
-    float weatherA = noise3D(float3(xz * 0.00082, 17.3));
-    float weatherB = noise3D(float3(xz * 0.00191 + 31.7, 4.1));
-    float weather = weatherA * 0.68 + weatherB * 0.32;
-    float coverage = smoothstep(0.42, 0.67, weather);
-    if (coverage < 0.035) return 0.0;
+float cloudDensity(float3 p, texture3d<float> volume, texture3d<float> curlTexture, texture2d<float> weatherTexture, sampler volumeSampler, sampler weatherSampler) {
+    float2 worldXZ = p.xz;
+    float2 weatherUV = fract(worldXZ * 0.00062 + 0.5);
+    float4 weather = weatherTexture.sample(weatherSampler, weatherUV);
+    float2 warp = float2(noise3D(float3(worldXZ * 0.00072 + 13.1, 2.7)),
+                         noise3D(float3(worldXZ * 0.00072 - 27.4, 8.3))) - 0.5;
+    float2 macroUV = fract(weatherUV + warp * 0.11);
+    weather = weatherTexture.sample(weatherSampler, macroUV);
+    float coverage = smoothstep(0.34, 0.68, weather.r);
+    if (coverage < 0.025) return 0.0;
 
-    // Non-periodic world-space domain warp prevents the baked volume's 64-cell
-    // repeat from appearing as a repeated cloud field in world coordinates.
-    float2 warpA = float2(
-        noise3D(float3(xz * 0.0017 + 13.1, 2.7)),
-        noise3D(float3(xz * 0.0017 - 27.4, 8.3))) - 0.5;
-    float2 warpB = float2(
-        noise3D(float3(xz * 0.0043 + 51.8, 19.2)),
-        noise3D(float3(xz * 0.0043 - 9.6, 37.1))) - 0.5;
-    float2 warpedXZ = xz + warpA * 34.0 + warpB * 9.0;
+    float height = clamp((p.y - 78.0) / 76.0, 0.0, 1.0);
+    float cloudType = weather.b;
+    float stratus = smoothstep(0.0, 0.30, cloudType) * (1.0 - smoothstep(0.34, 0.52, cloudType));
+    float cumulus = smoothstep(0.22, 0.55, cloudType) * (1.0 - smoothstep(0.68, 0.86, cloudType));
+    float cumulonimbus = smoothstep(0.62, 0.92, cloudType);
+    float baseProfile = mix(smoothstep(0.005, 0.11, height), smoothstep(0.02, 0.23, height), cumulonimbus);
+    float cap = mix(0.58, 0.99, weather.g);
+    cap = mix(cap, 0.48 + cumulonimbus * 0.50, cumulonimbus);
+    float topProfile = 1.0 - smoothstep(cap - 0.12, cap + 0.035, height);
+    float vertical = baseProfile * topProfile;
+    vertical = mix(vertical, smoothstep(0.01,0.12,height) * (1.0-smoothstep(0.55,0.67,height)), stratus * 0.75);
 
-    // Two rotated, incommensurate volume scales greatly extend the visible
-    // repetition period while retaining the baked Perlin-Worley billow detail.
-    float c = 0.7986355;
-    float s = 0.6018150;
-    float2 rotated = float2(c * warpedXZ.x - s * warpedXZ.y,
-                            s * warpedXZ.x + c * warpedXZ.y);
-    float3 uvA = fract(float3(rotated.x * 0.0097, p.y * 0.023, rotated.y * 0.0097));
-    float3 uvB = fract(float3((warpedXZ.x + warpedXZ.y * 0.37) * 0.0143,
-                              p.y * 0.031, (warpedXZ.y - warpedXZ.x * 0.29) * 0.0143) + 0.371);
-    float4 a = volume.sample(volumeSampler, uvA);
-    float4 b = volume.sample(volumeSampler, uvB);
-
-    float billowsA = a.r * 0.58 + (1.0 - a.g) * 0.27 + (1.0 - a.b) * 0.15;
-    float billowsB = b.r * 0.58 + (1.0 - b.g) * 0.27 + (1.0 - b.b) * 0.15;
-    float billows = mix(billowsA, billowsB, 0.34);
-    float erosion = mix(1.0 - a.a, 1.0 - b.a, 0.5) * 0.095;
-    float shape = billows - erosion - (1.0 - coverage) * 0.48;
-
-    float h = clamp((p.y - 78.0) / 76.0, 0.0, 1.0);
-    float baseProfile = smoothstep(0.015, 0.19, h);
-    float capNoise = noise3D(float3(xz * 0.0027, 8.7));
-    float capHeight = mix(0.58, 0.98, capNoise);
-    float topProfile = 1.0 - smoothstep(capHeight - 0.10, capHeight + 0.035, h);
-    float verticalProfile = baseProfile * topProfile;
-    float body = smoothstep(0.43, 0.68, shape);
-    return body * coverage * verticalProfile;
+    float3 curlUV = fract(float3(worldXZ.x * 0.0023, p.y * 0.012, worldXZ.y * 0.0023));
+    float3 curl = curlTexture.sample(volumeSampler, curlUV).xyz * 2.0 - 1.0;
+    float2 warpedXZ = worldXZ + warp * 48.0 + curl.xz * 7.0;
+    float angle = 0.7986355;
+    float2 rotated = float2(cos(angle)*warpedXZ.x-sin(angle)*warpedXZ.y,
+                            sin(angle)*warpedXZ.x+cos(angle)*warpedXZ.y);
+    float3 uvA = fract(float3(rotated.x*0.0083, p.y*0.021, rotated.y*0.0083));
+    float3 uvB = fract(float3((warpedXZ.x+warpedXZ.y*0.41)*0.0137, p.y*0.029,
+                              (warpedXZ.y-warpedXZ.x*0.23)*0.0137)+0.371);
+    float4 a=volume.sample(volumeSampler,uvA);
+    float4 b=volume.sample(volumeSampler,uvB);
+    float baseA=a.r*0.58+(1.0-a.g)*0.27+(1.0-a.b)*0.15;
+    float baseB=b.r*0.58+(1.0-b.g)*0.27+(1.0-b.b)*0.15;
+    float baseShape=mix(baseA,baseB,0.37);
+    float erosion=mix(1.0-a.a,1.0-b.a,0.5)*0.12;
+    float edgeErosion=(1.0-coverage)*0.52 + erosion + length(curl.xz)*0.045;
+    float body=smoothstep(0.43,0.68,baseShape-edgeErosion);
+    float towerBoost=1.0+cumulonimbus*0.28;
+    return saturate(body*coverage*vertical*towerBoost);
 }
 
-fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &uniforms [[buffer(0)]], texture3d<float> cloudNoise [[texture(0)]], sampler cloudNoiseSampler [[sampler(0)]]) {
-    float4 farPoint = uniforms.inverseViewProjection * float4(in.ndc, 1.0, 1.0);
-    float3 worldPoint = farPoint.xyz / max(abs(farPoint.w), 0.00001) * sign(farPoint.w);
-    float3 ray = normalize(worldPoint - uniforms.cameraPosition.xyz);
-    float3 sunDir = normalize(uniforms.sunDirection.xyz);
+fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &uniforms [[buffer(0)]],
+    texture3d<float> cloudNoise [[texture(0)]], texture3d<float> curlNoise [[texture(1)]],
+    texture2d<float> weatherMap [[texture(2)]], sampler cloudNoiseSampler [[sampler(0)]]) {
+    float4 farPoint=uniforms.inverseViewProjection*float4(in.ndc,1.0,1.0);
+    float3 worldPoint=farPoint.xyz/max(abs(farPoint.w),0.00001)*sign(farPoint.w);
+    float3 ray=normalize(worldPoint-uniforms.cameraPosition.xyz);
+    float3 sunDir=normalize(uniforms.sunDirection.xyz);
+    float elevation=clamp(ray.y,-0.12,1.0);
+    float horizon=exp(-abs(elevation)*5.2);
+    float3 sky=mix(float3(0.16,0.39,0.68),float3(0.69,0.79,0.88),horizon);
+    float mu=dot(ray,sunDir);
+    float rayleigh=0.75*(1.0+mu*mu);
+    float g=0.76;
+    float mie=(1.0-g*g)/pow(max(1.0+g*g-2.0*g*mu,0.025),1.5);
+    sky+=float3(1.0,0.72,0.43)*(rayleigh*0.009+mie*0.00035);
+    float sunAngle=acos(clamp(mu,-1.0,1.0));
+    float disk=1.0-smoothstep(0.012,0.022,sunAngle);
+    float innerGlow=exp(-sunAngle*105.0);
+    float midGlow=exp(-sunAngle*34.0);
+    float outerGlow=exp(-sunAngle*12.0);
+    float haloRing=exp(-pow((sunAngle-0.075)/0.035,2.0));
+    sky+=float3(1.0,0.76,0.48)*(innerGlow*0.18+midGlow*0.065+outerGlow*0.035+haloRing*0.012);
+    sky=mix(sky,float3(2.0,1.8,1.55),disk);
 
-    float elevation = clamp(ray.y, -0.12, 1.0);
-    float horizon = exp(-abs(elevation) * 5.2);
-    float3 zenith = float3(0.16, 0.39, 0.68);
-    float3 horizonColor = float3(0.69, 0.79, 0.88);
-    float3 sky = mix(zenith, horizonColor, horizon);
-    float mu = dot(ray, sunDir);
-    float rayleighPhase = 0.75 * (1.0 + mu * mu);
-    float g = 0.76;
-    float miePhase = (1.0 - g*g) / pow(max(1.0 + g*g - 2.0*g*mu, 0.025), 1.5);
-    float sunScatter = rayleighPhase * 0.012 + miePhase * 0.00065;
-    sky += float3(1.0, 0.72, 0.43) * sunScatter;
-    // Use angular distance so the disk edge is well-defined (smoothstep edges stay ordered).
-    // Slightly enlarge the apparent disk and broaden its high-energy glare.
-    float sunAngle = acos(clamp(mu, -1.0, 1.0));
-    float disk = 1.0 - smoothstep(0.012, 0.022, sunAngle);
-    float innerGlow = exp(-sunAngle * 105.0);
-    float midGlow = exp(-sunAngle * 34.0);
-    float outerGlow = exp(-sunAngle * 12.0);
-    float haloRing = exp(-pow((sunAngle - 0.075) / 0.035, 2.0));
-    float glare = exp(-sunAngle * 5.5);
-    sky += float3(1.0, 0.76, 0.48) * (innerGlow * 0.30 + midGlow * 0.12 + outerGlow * 0.075 + haloRing * 0.025 + glare * 0.012);
-    sky = mix(sky, float3(4.2, 3.7, 3.0), disk);
-
-    // True 3D cloud volume: intersect a finite cloud slab, then integrate density along the view ray.
-    if (ray.y > 0.015) {
-        constexpr float cloudBase = 75.0;
-        constexpr float cloudTop = 145.0;
-        float t0 = (cloudBase - uniforms.cameraPosition.y) / ray.y;
-        float t1 = (cloudTop - uniforms.cameraPosition.y) / ray.y;
-        float tEnter = max(min(t0, t1), 0.0);
-        float tExit = max(t0, t1);
-        if (tExit > tEnter && tEnter < 900.0) {
-            float segmentLength = min(tExit - tEnter, 900.0);
-            constexpr int viewSteps = 32;
-            float stepLength = segmentLength / float(viewSteps);
-            float transmittance = 1.0;
-            float3 cloudRadiance = float3(0.0);
-            float3 sunColor = float3(0.92, 0.84, 0.70);
-            float phase = 0.55 + 0.45 * pow(max(dot(ray, sunDir), 0.0), 5.0);
-            for (int i = 0; i < viewSteps; ++i) {
-                float t = tEnter + (float(i) + 0.5) * stepLength;
-                float3 samplePosition = uniforms.cameraPosition.xyz + ray * t;
-                float density = cloudDensity(samplePosition, cloudNoise, cloudNoiseSampler);
-                if (density > 0.002) {
-                    // Local extinction approximation: keeps directional cloud shading
-                    // without evaluating three extra procedural density samples per step.
-                    float powder = 1.0 - exp(-density * 1.8);
-                    float sunVisibility = exp(-density * 0.72);
-                    float3 ambientLight = float3(0.43, 0.52, 0.65);
-                    float forwardScatter = pow(max(dot(ray, sunDir), 0.0), 10.0);
-                    float3 directLight = sunColor * (0.15 + 0.52 * phase + 0.18 * forwardScatter) * sunVisibility;
-                    float3 silverLining = sunColor * pow(1.0 - sunVisibility, 2.0) * 0.065;
-                    float3 lighting = ambientLight * 0.68 + directLight + silverLining;
-                    float alpha = 1.0 - exp(-density * stepLength * 0.075);
-                    float haze = 1.0 - exp(-t * 0.00042);
-                    float3 aerialLight = mix(lighting, float3(0.67, 0.78, 0.88), haze * 0.55);
-                    cloudRadiance += transmittance * alpha * min(aerialLight, float3(1.18)) * mix(float3(0.78), float3(1.0), powder);
-                    transmittance *= (1.0 - alpha);
-                    if (transmittance < 0.10) break;
+    if(ray.y>0.015) {
+        constexpr float cloudBase=75.0, cloudTop=145.0;
+        float t0=(cloudBase-uniforms.cameraPosition.y)/ray.y;
+        float t1=(cloudTop-uniforms.cameraPosition.y)/ray.y;
+        float tEnter=max(min(t0,t1),0.0), tExit=max(t0,t1);
+        if(tExit>tEnter && tEnter<900.0) {
+            float segmentLength=min(tExit-tEnter,900.0);
+            constexpr int viewSteps=48;
+            float stepLength=segmentLength/float(viewSteps);
+            float jitter=fract(sin(dot(in.ndc*float2(127.1,311.7),float2(12.9898,78.233)))*43758.5453);
+            float transmittance=1.0;
+            float3 radiance=float3(0.0);
+            float3 sunColor=float3(0.91,0.84,0.72);
+            float cosTheta=dot(-ray,sunDir);
+            float phaseForward=(1.0-g*g)/pow(max(1.0+g*g-2.0*g*cosTheta,0.02),1.5);
+            float gb=-0.28;
+            float phaseBack=(1.0-gb*gb)/pow(max(1.0+gb*gb-2.0*gb*cosTheta,0.02),1.5);
+            float phase=0.78*phaseForward+0.22*phaseBack;
+            for(int i=0;i<viewSteps;++i) {
+                float t=tEnter+(float(i)+jitter)*stepLength;
+                float3 pos=uniforms.cameraPosition.xyz+ray*t;
+                // Coarse empty-space probe: only enter expensive density and lighting when the macro body exists.
+                float3 coarsePos=pos+ray*(stepLength*1.5);
+                float coarse=cloudDensity(coarsePos,cloudNoise,curlNoise,weatherMap,cloudNoiseSampler,cloudNoiseSampler);
+                if(coarse>0.006) {
+                    float density=cloudDensity(pos,cloudNoise,curlNoise,weatherMap,cloudNoiseSampler,cloudNoiseSampler);
+                    if(density>0.002) {
+                        float height=saturate((pos.y-cloudBase)/(cloudTop-cloudBase));
+                        float opticalDepth=0.0;
+                        float golden=2.39996323;
+                        for(int k=0;k<5;++k) {
+                            float fk=float(k)+0.5;
+                            float radius=0.12+0.055*fk;
+                            float angle=golden*fk;
+                            float3 offset=float3(cos(angle)*radius,0.22*fk,sin(angle)*radius);
+                            float3 lightPos=pos+sunDir*(2.0+fk*2.2)+offset*8.0;
+                            float ld=cloudDensity(lightPos,cloudNoise,curlNoise,weatherMap,cloudNoiseSampler,cloudNoiseSampler);
+                            opticalDepth+=ld*(1.0+0.12*fk);
+                        }
+                        float sunVisibility=exp(-opticalDepth*0.72);
+                        float powder=1.0-exp(-density*2.0);
+                        float multi0=exp(-opticalDepth*0.70);
+                        float multi1=exp(-opticalDepth*1.45)*0.48;
+                        float multi2=exp(-opticalDepth*2.35)*0.22;
+                        float multi3=exp(-opticalDepth*3.4)*0.10;
+                        float multiScatter=multi0+multi1+multi2+multi3;
+                        float3 ambient=mix(float3(0.22,0.27,0.34),float3(0.50,0.57,0.66),height);
+                        float groundBounce=(1.0-height)*0.18;
+                        float ao=0.55+0.45*saturate(height*1.35);
+                        float3 direct=sunColor*(0.16+phase*0.19)*sunVisibility*multiScatter;
+                        float3 silver=sunColor*pow(1.0-sunVisibility,2.0)*0.10;
+                        float3 lighting=(ambient*ao+direct+silver+float3(0.48,0.31,0.19)*groundBounce)*(0.82+0.18*pow(1.0-sunVisibility,2.0));
+                        float alpha=1.0-exp(-density*stepLength*0.075);
+                        radiance+=transmittance*alpha*min(lighting,float3(1.1))*mix(0.78,1.0,pow(powder,0.45));
+                        transmittance*=1.0-alpha;
+                        if(transmittance<0.01) break;
+                    }
                 }
             }
-            sky = sky * transmittance + cloudRadiance;
+            sky=sky*transmittance+radiance;
         }
     }
-    return float4(max(sky, 0.0), 1.0);
+    return float4(max(sky,0.0),1.0);
 }
 
 fragment float4 sceneFragment(
