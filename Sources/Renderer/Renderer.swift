@@ -378,7 +378,17 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.endEncoding()
         }
 
-        encodePostProcessing(commandBuffer: commandBuffer, hdr: hdrTexture, drawable: drawable)
+        let sunWorld = cameraEye + lightDirection * 1000.0
+        let sunClip = cameraVP * SIMD4<Float>(sunWorld.x, sunWorld.y, sunWorld.z, 1)
+        var sunScreen = SIMD4<Float>(0.5, 0.5, 0, 0)
+        if sunClip.w > 0.0001 {
+            let sunNDC = SIMD2<Float>(sunClip.x, sunClip.y) / sunClip.w
+            let sunUV = SIMD2<Float>(sunNDC.x * 0.5 + 0.5, 0.5 - sunNDC.y * 0.5)
+            if sunUV.x > -0.5 && sunUV.x < 1.5 && sunUV.y > -0.5 && sunUV.y < 1.5 {
+                sunScreen = SIMD4<Float>(sunUV.x, sunUV.y, 1, 0)
+            }
+        }
+        encodePostProcessing(commandBuffer: commandBuffer, hdr: hdrTexture, drawable: drawable, sunScreen: sunScreen)
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }
@@ -423,7 +433,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                                 threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
     }
 
-    private func encodePostProcessing(commandBuffer: MTLCommandBuffer, hdr: MTLTexture, drawable: CAMetalDrawable) {
+    private func encodePostProcessing(commandBuffer: MTLCommandBuffer, hdr: MTLTexture, drawable: CAMetalDrawable, sunScreen: SIMD4<Float>) {
         guard let flareTexture, let flareBlurTexture, let finalLDRTexture else { return }
         // Progressive Karis-weighted downsample: soft-knee threshold only at the first level.
         for i in bloomDown.indices {
@@ -464,6 +474,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.setTexture(bloomDown[2], index: 0)
             e.setTexture(flareTexture, index: 1)
             e.setSamplerState(postSampler, index: 0)
+            var flareSun = sunScreen
+            e.setBytes(&flareSun, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
             dispatch(e, pipeline: flarePipeline, width: flareTexture.width, height: flareTexture.height)
             e.endEncoding()
         }
