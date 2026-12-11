@@ -37,6 +37,19 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let shadowTexture: MTLTexture
     private let cloudNoiseTexture: MTLTexture
     private let cloudNoiseSampler: MTLSamplerState
+    private let downsamplePipeline: MTLComputePipelineState
+    private let upsamplePipeline: MTLComputePipelineState
+    private let flarePipeline: MTLComputePipelineState
+    private let flareBlurPipeline: MTLComputePipelineState
+    private let compositePipeline: MTLComputePipelineState
+    private let postSampler: MTLSamplerState
+    private var hdrTexture: MTLTexture?
+    private var sceneDepthTexture: MTLTexture?
+    private var bloomDown: [MTLTexture] = []
+    private var bloomUp: [MTLTexture] = []
+    private var flareTexture: MTLTexture?
+    private var flareBlurTexture: MTLTexture?
+    private var postSize: CGSize = .zero
     private let vertexCount: Int
     private let lightDirection = simd_normalize(SIMD3<Float>(-0.48, 0.82, -0.31))
     private let cameraLock = NSLock()
@@ -54,12 +67,34 @@ final class Renderer: NSObject, MTKViewDelegate {
               let mainFragment = library.makeFunction(name: "sceneFragment"),
               let skyVertex = library.makeFunction(name: "skyVertex"),
               let skyFragment = library.makeFunction(name: "skyFragment"),
-              let shadowVertex = library.makeFunction(name: "shadowVertex") else {
+              let shadowVertex = library.makeFunction(name: "shadowVertex"),
+              let downsampleFunction = library.makeFunction(name: "bloomDownsample"),
+              let upsampleFunction = library.makeFunction(name: "bloomUpsample"),
+              let flareFunction = library.makeFunction(name: "lensFlare"),
+              let flareBlurFunction = library.makeFunction(name: "lensFlareBlur"),
+              let compositeFunction = library.makeFunction(name: "finalComposite") else {
             fatalError("Metal initialization failed")
         }
 
         self.device = device
         self.commandQueue = queue
+        do {
+            self.downsamplePipeline = try device.makeComputePipelineState(function: downsampleFunction)
+            self.upsamplePipeline = try device.makeComputePipelineState(function: upsampleFunction)
+            self.flarePipeline = try device.makeComputePipelineState(function: flareFunction)
+            self.flareBlurPipeline = try device.makeComputePipelineState(function: flareBlurFunction)
+            self.compositePipeline = try device.makeComputePipelineState(function: compositeFunction)
+        } catch { fatalError("HDR post-processing pipeline initialization failed: \\(error)") }
+        let postSamplerDescriptor = MTLSamplerDescriptor()
+        postSamplerDescriptor.minFilter = .linear
+        postSamplerDescriptor.magFilter = .linear
+        postSamplerDescriptor.mipFilter = .notMipmapped
+        postSamplerDescriptor.sAddressMode = .clampToEdge
+        postSamplerDescriptor.tAddressMode = .clampToEdge
+        guard let postSampler = device.makeSamplerState(descriptor: postSamplerDescriptor) else {
+            fatalError("Post-processing sampler initialization failed")
+        }
+        self.postSampler = postSampler
 
         guard let noiseFunction = library.makeFunction(name: "generateCloudNoise"),
               let noisePipeline = try? device.makeComputePipelineState(function: noiseFunction) else {
@@ -109,7 +144,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         mainDescriptor.vertexFunction = mainVertex
         mainDescriptor.fragmentFunction = mainFragment
         mainDescriptor.vertexDescriptor = Self.vertexDescriptor()
-        mainDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        mainDescriptor.colorAttachments[0].pixelFormat = .rgba16Float
         mainDescriptor.depthAttachmentPixelFormat = .depth32Float
         guard let mainPipeline = try? device.makeRenderPipelineState(descriptor: mainDescriptor) else {
             fatalError("Metal initialization failed")
@@ -120,7 +155,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         skyDescriptor.label = "Procedural sky with volumetric-style clouds"
         skyDescriptor.vertexFunction = skyVertex
         skyDescriptor.fragmentFunction = skyFragment
-        skyDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        skyDescriptor.colorAttachments[0].pixelFormat = .rgba16Float
         skyDescriptor.depthAttachmentPixelFormat = .depth32Float
         do {
             self.skyPipeline = try device.makeRenderPipelineState(descriptor: skyDescriptor)
@@ -221,8 +256,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         guard let drawable = view.currentDrawable,
-              let mainPass = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer() else { return }
+        ensurePostTargets(size: view.drawableSize)
+        guard let hdrTexture, let sceneDepthTexture else { return }
 
         let aspect = Float(max(view.drawableSize.width, 1) / max(view.drawableSize.height, 1))
         cameraLock.lock()
@@ -290,7 +326,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.endEncoding()
         }
 
+        let mainPass = MTLRenderPassDescriptor()
+        mainPass.colorAttachments[0].texture = hdrTexture
+        mainPass.colorAttachments[0].loadAction = .clear
+        mainPass.colorAttachments[0].storeAction = .store
         mainPass.colorAttachments[0].clearColor = MTLClearColor(red: 0.49, green: 0.68, blue: 0.82, alpha: 1)
+        mainPass.depthAttachment.texture = sceneDepthTexture
+        mainPass.depthAttachment.loadAction = .clear
+        mainPass.depthAttachment.storeAction = .dontCare
+        mainPass.depthAttachment.clearDepth = 1
         if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: mainPass) {
             encoder.label = "Sky and lit scene pass"
             if let skyPipeline, let skyDepthState {
@@ -333,8 +377,110 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.endEncoding()
         }
 
+        encodePostProcessing(commandBuffer: commandBuffer, hdr: hdrTexture, drawable: drawable)
         commandBuffer.present(drawable)
         commandBuffer.commit()
+    }
+
+
+    private func makePostTexture(width: Int, height: Int, format: MTLPixelFormat = .rgba16Float) -> MTLTexture {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: max(1,width), height: max(1,height), mipmapped: false)
+        d.storageMode = .private
+        d.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        guard let t = device.makeTexture(descriptor: d) else { fatalError("Post-processing texture allocation failed") }
+        return t
+    }
+
+    private func ensurePostTargets(size: CGSize) {
+        let w = max(1, Int(size.width)), h = max(1, Int(size.height))
+        if postSize == size, hdrTexture != nil { return }
+        postSize = size
+        hdrTexture = makePostTexture(width: w, height: h)
+        let depth = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: w, height: h, mipmapped: false)
+        depth.storageMode = .private
+        depth.usage = [.renderTarget]
+        sceneDepthTexture = device.makeTexture(descriptor: depth)
+        bloomDown.removeAll(keepingCapacity: true)
+        bloomUp.removeAll(keepingCapacity: true)
+        var mw = max(1, w / 2), mh = max(1, h / 2)
+        for _ in 0..<6 {
+            bloomDown.append(makePostTexture(width: mw, height: mh))
+            bloomUp.append(makePostTexture(width: mw, height: mh))
+            mw = max(1, mw / 2); mh = max(1, mh / 2)
+        }
+        let fw = max(1, w / 8), fh = max(1, h / 8)
+        flareTexture = makePostTexture(width: fw, height: fh)
+        flareBlurTexture = makePostTexture(width: fw, height: fh)
+    }
+
+    private func dispatch(_ encoder: MTLComputeCommandEncoder, pipeline: MTLComputePipelineState, width: Int, height: Int) {
+        encoder.setComputePipelineState(pipeline)
+        let tw = pipeline.threadExecutionWidth
+        let th = max(1, pipeline.maxTotalThreadsPerThreadgroup / tw)
+        encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
+    }
+
+    private func encodePostProcessing(commandBuffer: MTLCommandBuffer, hdr: MTLTexture, drawable: CAMetalDrawable) {
+        guard let flareTexture, let flareBlurTexture else { return }
+        // Progressive Karis-weighted downsample: soft-knee threshold only at the first level.
+        for i in bloomDown.indices {
+            guard let e = commandBuffer.makeComputeCommandEncoder() else { return }
+            e.label = "HDR bloom downsample \(i)"
+            e.setTexture(i == 0 ? hdr : bloomDown[i-1], index: 0)
+            e.setTexture(bloomDown[i], index: 1)
+            var threshold: Float = i == 0 ? 1.05 : 0
+            e.setBytes(&threshold, length: MemoryLayout<Float>.stride, index: 0)
+            dispatch(e, pipeline: downsamplePipeline, width: bloomDown[i].width, height: bloomDown[i].height)
+            e.endEncoding()
+        }
+        // Start at the smallest level, then tent-filter progressively back toward full resolution.
+        if let e = commandBuffer.makeComputeCommandEncoder() {
+            e.label = "Bloom seed"
+            e.setTexture(bloomDown[5], index: 0)
+            e.setTexture(bloomUp[5], index: 1)
+            e.setSamplerState(postSampler, index: 0)
+            dispatch(e, pipeline: upsamplePipeline, width: bloomUp[5].width, height: bloomUp[5].height)
+            e.endEncoding()
+        }
+        if bloomUp.count > 1 {
+            for i in stride(from: 4, through: 0, by: -1) {
+                guard let e = commandBuffer.makeComputeCommandEncoder() else { return }
+                e.label = "Bloom tent upsample \(i)"
+                e.setTexture(bloomDown[i], index: 0)
+                e.setTexture(bloomUp[i+1], index: 1)
+                e.setTexture(bloomUp[i], index: 2)
+                e.setSamplerState(postSampler, index: 0)
+                dispatch(e, pipeline: upsamplePipeline, width: bloomUp[i].width, height: bloomUp[i].height)
+                e.endEncoding()
+            }
+        }
+        // Lens ghosts and halo are generated from a mid-resolution HDR mip.
+        if let e = commandBuffer.makeComputeCommandEncoder() {
+            e.label = "Screen-space lens flare"
+            e.setTexture(bloomDown[2], index: 0)
+            e.setTexture(flareTexture, index: 1)
+            e.setSamplerState(postSampler, index: 0)
+            dispatch(e, pipeline: flarePipeline, width: flareTexture.width, height: flareTexture.height)
+            e.endEncoding()
+        }
+        if let e = commandBuffer.makeComputeCommandEncoder() {
+            e.label = "Lens flare blur"
+            e.setTexture(flareTexture, index: 0)
+            e.setTexture(flareBlurTexture, index: 1)
+            dispatch(e, pipeline: flareBlurPipeline, width: flareBlurTexture.width, height: flareBlurTexture.height)
+            e.endEncoding()
+        }
+        if let e = commandBuffer.makeComputeCommandEncoder() {
+            e.label = "HDR bloom, flare and ACES composite"
+            e.setTexture(hdr, index: 0)
+            e.setTexture(bloomUp[0], index: 1)
+            e.setTexture(flareBlurTexture, index: 2)
+            e.setTexture(drawable.texture, index: 3)
+            e.setSamplerState(postSampler, index: 0)
+            dispatch(e, pipeline: compositePipeline, width: drawable.texture.width, height: drawable.texture.height)
+            e.endEncoding()
+        }
     }
 
     private static func vertexDescriptor() -> MTLVertexDescriptor {
