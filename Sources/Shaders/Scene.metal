@@ -100,7 +100,7 @@ float cloudDensity(float3 p, texture3d<float> volume, sampler volumeSampler) {
  float worley=n.g*0.625+n.b*0.25+n.a*0.125;
  float detail=n.b*0.65+n.a*0.35;
  float shape=n.r-(1.0-worley)*0.28-(1.0-detail)*0.075;
- float h=clamp((p.y-16.0)/16.0,0.0,1.0);
+ float h=clamp((p.y-75.0)/70.0,0.0,1.0);
  float vertical=smoothstep(0.015,0.16,h)*(1.0-smoothstep(0.68,1.0,h));
  return smoothstep(0.43,0.62,shape)*vertical;
 }
@@ -131,8 +131,8 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
 
     // True 3D cloud volume: intersect a finite cloud slab, then integrate density along the view ray.
     if (ray.y > 0.015) {
-        constexpr float cloudBase = 16.0;
-        constexpr float cloudTop = 32.0;
+        constexpr float cloudBase = 75.0;
+        constexpr float cloudTop = 145.0;
         float t0 = (cloudBase - uniforms.cameraPosition.y) / ray.y;
         float t1 = (cloudTop - uniforms.cameraPosition.y) / ray.y;
         float tEnter = max(min(t0, t1), 0.0);
@@ -208,12 +208,9 @@ fragment float4 sceneFragment(
     float3 ambient = skyIrradiance * 0.72;
     float3 color = albedo * (ambient + direct);
 
-    // Atmospheric perspective: distant surfaces gradually lose contrast into the horizon haze.
+    // Distance fog: progressively blends distant geometry into the horizon atmosphere.
     float cameraDistance = distance(in.worldPosition, uniforms.cameraPosition.xyz);
-    // Height-aware exponential fog: denser near the ground, fading naturally with elevation.
-    float heightFalloff = exp(-max(in.worldPosition.y, 0.0) * 0.055);
-    float fogAmount = 1.0 - exp(-cameraDistance * 0.012 * heightFalloff);
-    float fog = clamp(fogAmount * 0.78, 0.0, 0.62);
+    float fog = smoothstep(12.0, 58.0, cameraDistance) * 0.82;
     float3 atmosphere = float3(0.61, 0.73, 0.84);
     color = mix(color, atmosphere, fog);
 
