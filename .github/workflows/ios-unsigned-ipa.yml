@@ -42,6 +42,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+      - name: Ensure Game Mode key exists in built app
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/NxtiveEngine.app"
+          /usr/libexec/PlistBuddy -c "Add :LSSupportsGameMode bool true" "$APP_PATH/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :LSSupportsGameMode true" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :LSSupportsGameMode" "$APP_PATH/Info.plist"
       - name: Package unsigned IPA
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/NxtiveEngine.app"
