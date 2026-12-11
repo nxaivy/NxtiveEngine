@@ -27,6 +27,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let shadowTexture: MTLTexture
     private let vertexCount: Int
     private let lightDirection = simd_normalize(SIMD3<Float>(-0.48, 0.82, -0.31))
+    private let cameraLock = NSLock()
+    private var cameraYaw: Float = 0.675
+    private var cameraPitch: Float = 0.62
+    private var cameraDistance: Float = 13.5
+    private let cameraTarget = SIMD3<Float>(0, 0.65, 0)
 
     override init() {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -105,6 +110,25 @@ final class Renderer: NSObject, MTKViewDelegate {
         super.init()
     }
 
+
+    @objc func handleOrbitPan(_ recognizer: UIPanGestureRecognizer) {
+        let delta = recognizer.translation(in: recognizer.view)
+        recognizer.setTranslation(.zero, in: recognizer.view)
+        cameraLock.lock()
+        cameraYaw -= Float(delta.x) * 0.008
+        cameraPitch = min(max(cameraPitch + Float(delta.y) * 0.006, 0.12), 1.38)
+        cameraLock.unlock()
+    }
+
+    @objc func handleZoom(_ recognizer: UIPinchGestureRecognizer) {
+        if recognizer.state == .changed {
+            cameraLock.lock()
+            cameraDistance = min(max(cameraDistance / Float(recognizer.scale), 5.0), 32.0)
+            cameraLock.unlock()
+            recognizer.scale = 1
+        }
+    }
+
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
@@ -113,9 +137,19 @@ final class Renderer: NSObject, MTKViewDelegate {
               let commandBuffer = commandQueue.makeCommandBuffer() else { return }
 
         let aspect = Float(max(view.drawableSize.width, 1) / max(view.drawableSize.height, 1))
+        cameraLock.lock()
+        let yaw = cameraYaw
+        let pitch = cameraPitch
+        let distance = cameraDistance
+        cameraLock.unlock()
+        let horizontalDistance = cos(pitch) * distance
+        let cameraEye = cameraTarget + SIMD3<Float>(
+            sin(yaw) * horizontalDistance,
+            sin(pitch) * distance,
+            cos(yaw) * horizontalDistance)
         let cameraView = Self.lookAt(
-            eye: SIMD3<Float>(7.2, 6.0, 9.0),
-            target: SIMD3<Float>(0, 1.0, 0),
+            eye: cameraEye,
+            target: cameraTarget,
             up: SIMD3<Float>(0, 1, 0))
         let cameraProjection = Self.perspective(
             fovY: 52 * .pi / 180, aspect: aspect, near: 0.1, far: 100)
@@ -143,6 +177,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.label = "Shadow map pass"
             encoder.setRenderPipelineState(shadowPipeline)
             encoder.setDepthStencilState(shadowDepthState)
+            encoder.setFrontFacing(.counterClockwise)
             encoder.setCullMode(.back)
             encoder.setDepthBias(0.0015, slopeScale: 1.5, clamp: 0.01)
             encoder.setVertexBuffer(vertices, offset: 0, index: 0)
@@ -162,6 +197,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.label = "Lit scene pass"
             encoder.setRenderPipelineState(mainPipeline)
             encoder.setDepthStencilState(depthState)
+            encoder.setFrontFacing(.counterClockwise)
             encoder.setCullMode(.back)
             encoder.setVertexBuffer(vertices, offset: 0, index: 0)
             encoder.setFragmentTexture(shadowTexture, index: 0)
