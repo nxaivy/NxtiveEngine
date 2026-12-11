@@ -299,27 +299,32 @@ kernel void bloomUpsample(texture2d<float, access::sample> low [[texture(0)]],
 kernel void lensFlare(texture2d<float, access::sample> source [[texture(0)]],
                       texture2d<float, access::write> output [[texture(1)]],
                       sampler linearSampler [[sampler(0)]],
+                      constant float4 &sunScreen [[buffer(0)]],
                       uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
-    float2 uv=(float2(gid)+0.5)/float2(output.get_width(),output.get_height());
-    float2 center=float2(0.5);
-    float2 v=center-uv;
-    float3 ghosts=float3(0.0);
-    constexpr float positions[4]={-0.65,-0.32,0.32,0.68};
-    for(uint i=0;i<4;++i) {
-        float2 guv=uv+v*positions[i];
-        float2 ca=float2(0.0018+float(i)*0.0007,0.0);
-        float r=source.sample(linearSampler,guv+ca).r;
-        float g=source.sample(linearSampler,guv).g;
-        float b=source.sample(linearSampler,guv-ca).b;
-        float falloff=pow(saturate(1.0-length(guv-center)*1.35),3.0);
-        ghosts += float3(r,g,b)*falloff*0.18;
+    if (sunScreen.z < 0.5) {
+        output.write(float4(0.0), gid);
+        return;
     }
-    float radial=length(v);
-    float halo=exp(-pow((radial-0.24)/0.055,2.0))*0.16;
-    float star=pow(saturate(1.0-abs(v.x*v.y)*85.0),12.0)*0.035;
-    float3 centerGlow=source.sample(linearSampler,center).rgb*exp(-radial*13.0)*0.10;
-    output.write(float4(ghosts+halo*float3(1.0,0.72,0.48)+star+centerGlow,1.0),gid);
+    float2 uv = (float2(gid) + 0.5) / float2(output.get_width(), output.get_height());
+    float2 sunUV = sunScreen.xy;
+    float2 axis = sunUV - uv;
+    float3 ghosts = float3(0.0);
+    constexpr float positions[5] = {-0.72, -0.38, 0.28, 0.62, 1.0};
+    for (uint i = 0; i < 5; ++i) {
+        float2 ghostUV = uv + axis * positions[i];
+        float2 ca = float2(0.0012 + float(i) * 0.00045, 0.0);
+        float r = source.sample(linearSampler, ghostUV + ca).r;
+        float g = source.sample(linearSampler, ghostUV).g;
+        float b = source.sample(linearSampler, ghostUV - ca).b;
+        float falloff = pow(saturate(1.0 - length(ghostUV - sunUV) * 0.8), 2.0);
+        ghosts += float3(r, g, b) * falloff * 0.13;
+    }
+    float radial = length(uv - sunUV);
+    float halo = exp(-pow((radial - 0.19) / 0.045, 2.0)) * 0.13;
+    float star = pow(saturate(1.0 - abs(axis.x * axis.y) * 42.0), 10.0) * 0.025;
+    float3 sourceGlow = source.sample(linearSampler, sunUV).rgb * exp(-radial * 11.0) * 0.12;
+    output.write(float4(ghosts + halo * float3(1.0, 0.72, 0.48) + star + sourceGlow, 1.0), gid);
 }
 
 kernel void lensFlareBlur(texture2d<float, access::read> source [[texture(0)]],
