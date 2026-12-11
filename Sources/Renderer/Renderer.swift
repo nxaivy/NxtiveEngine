@@ -191,7 +191,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         recognizer.setTranslation(.zero, in: recognizer.view)
         cameraLock.lock()
         cameraYaw -= Float(delta.x) * 0.008
-        cameraLookPitch = min(max(cameraLookPitch + Float(delta.y) * 0.008, -1.25), 1.25)
+        cameraLookPitch = min(max(cameraLookPitch - Float(delta.y) * 0.008, -1.25), 1.25)
         cameraLock.unlock()
     }
 
