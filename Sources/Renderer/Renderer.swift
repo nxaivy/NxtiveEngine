@@ -307,7 +307,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 modelViewProjection: cameraVP * pillarModel,
                 model: pillarModel,
                 lightViewProjection: lightVP,
-                lightDirection: SIMD4<Float>(lightDirection.x, lightDirection.y, lightDirection.z, 0))
+                lightDirection: SIMD4<Float>(lightDirection.x, lightDirection.y, lightDirection.z, 0),
+                cameraPosition: SIMD4<Float>(cameraEye.x, cameraEye.y, cameraEye.z, 1))
             encoder.setVertexBytes(&pillarUniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             encoder.setFragmentBytes(&pillarUniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             encoder.drawPrimitives(type: .triangle, vertexStart: 6, vertexCount: vertexCount - 6)
