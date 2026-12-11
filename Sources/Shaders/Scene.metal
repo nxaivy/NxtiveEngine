@@ -94,34 +94,47 @@ float noise3D(float3 p) {
     return mix(z0,z1,f.z);
 }
 float cloudDensity(float3 p, texture3d<float> volume, sampler volumeSampler) {
-    // A low-frequency weather field creates separated cloud banks and clear-sky gaps.
-    // The 3D volume supplies the billowy interior and eroded cumulus edges.
     float2 xz = p.xz;
-    float weatherA = noise3D(float3(xz * 0.00125, 17.3));
-    float weatherB = noise3D(float3(xz * 0.0028 + 31.7, 4.1));
-    float weather = weatherA * 0.72 + weatherB * 0.28;
-    float coverage = smoothstep(0.43, 0.66, weather);
-    // Reject empty weather cells before the expensive 3D volume lookup and detail noise.
+    float weatherA = noise3D(float3(xz * 0.00082, 17.3));
+    float weatherB = noise3D(float3(xz * 0.00191 + 31.7, 4.1));
+    float weather = weatherA * 0.68 + weatherB * 0.32;
+    float coverage = smoothstep(0.42, 0.67, weather);
     if (coverage < 0.035) return 0.0;
 
-    float3 volumeUV = fract(p * float3(0.0105, 0.024, 0.0105));
-    float4 n = volume.sample(volumeSampler, volumeUV);
+    // Non-periodic world-space domain warp prevents the baked volume's 64-cell
+    // repeat from appearing as a repeated cloud field in world coordinates.
+    float2 warpA = float2(
+        noise3D(float3(xz * 0.0017 + 13.1, 2.7)),
+        noise3D(float3(xz * 0.0017 - 27.4, 8.3))) - 0.5;
+    float2 warpB = float2(
+        noise3D(float3(xz * 0.0043 + 51.8, 19.2)),
+        noise3D(float3(xz * 0.0043 - 9.6, 37.1))) - 0.5;
+    float2 warpedXZ = xz + warpA * 34.0 + warpB * 9.0;
 
-    // Perlin gives the broad body; inverted Worley channels carve rounded,
-    // cauliflower-like lobes instead of producing a continuous sheet.
-    float billows = n.r * 0.58 + (1.0 - n.g) * 0.27 + (1.0 - n.b) * 0.15;
-    float erosion = (1.0 - n.a) * 0.10;
-    float shape = billows - erosion;
-    shape -= (1.0 - coverage) * 0.48;
+    // Two rotated, incommensurate volume scales greatly extend the visible
+    // repetition period while retaining the baked Perlin-Worley billow detail.
+    float c = 0.7986355;
+    float s = 0.6018150;
+    float2 rotated = float2(c * warpedXZ.x - s * warpedXZ.y,
+                            s * warpedXZ.x + c * warpedXZ.y);
+    float3 uvA = fract(float3(rotated.x * 0.0097, p.y * 0.023, rotated.y * 0.0097));
+    float3 uvB = fract(float3((warpedXZ.x + warpedXZ.y * 0.37) * 0.0143,
+                              p.y * 0.031, (warpedXZ.y - warpedXZ.x * 0.29) * 0.0143) + 0.371);
+    float4 a = volume.sample(volumeSampler, uvA);
+    float4 b = volume.sample(volumeSampler, uvB);
+
+    float billowsA = a.r * 0.58 + (1.0 - a.g) * 0.27 + (1.0 - a.b) * 0.15;
+    float billowsB = b.r * 0.58 + (1.0 - b.g) * 0.27 + (1.0 - b.b) * 0.15;
+    float billows = mix(billowsA, billowsB, 0.34);
+    float erosion = mix(1.0 - a.a, 1.0 - b.a, 0.5) * 0.095;
+    float shape = billows - erosion - (1.0 - coverage) * 0.48;
 
     float h = clamp((p.y - 78.0) / 76.0, 0.0, 1.0);
     float baseProfile = smoothstep(0.015, 0.19, h);
-    // A noisy, uneven cap gives each formation its own tower height.
-    float capNoise = noise3D(float3(xz * 0.0042, 8.7));
+    float capNoise = noise3D(float3(xz * 0.0027, 8.7));
     float capHeight = mix(0.58, 0.98, capNoise);
     float topProfile = 1.0 - smoothstep(capHeight - 0.10, capHeight + 0.035, h);
     float verticalProfile = baseProfile * topProfile;
-
     float body = smoothstep(0.43, 0.68, shape);
     return body * coverage * verticalProfile;
 }
@@ -141,7 +154,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
     float rayleighPhase = 0.75 * (1.0 + mu * mu);
     float g = 0.76;
     float miePhase = (1.0 - g*g) / pow(max(1.0 + g*g - 2.0*g*mu, 0.025), 1.5);
-    float sunScatter = rayleighPhase * 0.025 + miePhase * 0.0018;
+    float sunScatter = rayleighPhase * 0.012 + miePhase * 0.00065;
     sky += float3(1.0, 0.72, 0.43) * sunScatter;
     // Use angular distance so the disk edge is well-defined (smoothstep edges stay ordered).
     // Slightly enlarge the apparent disk and broaden its high-energy glare.
@@ -152,8 +165,8 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
     float outerGlow = exp(-sunAngle * 12.0);
     float haloRing = exp(-pow((sunAngle - 0.075) / 0.035, 2.0));
     float glare = exp(-sunAngle * 5.5);
-    sky += float3(1.0, 0.76, 0.48) * (innerGlow * 0.72 + midGlow * 0.30 + outerGlow * 0.22 + haloRing * 0.075 + glare * 0.045);
-    sky = mix(sky, float3(16.0, 14.0, 11.5), disk);
+    sky += float3(1.0, 0.76, 0.48) * (innerGlow * 0.30 + midGlow * 0.12 + outerGlow * 0.075 + haloRing * 0.025 + glare * 0.012);
+    sky = mix(sky, float3(4.2, 3.7, 3.0), disk);
 
     // True 3D cloud volume: intersect a finite cloud slab, then integrate density along the view ray.
     if (ray.y > 0.015) {
@@ -169,7 +182,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
             float stepLength = segmentLength / float(viewSteps);
             float transmittance = 1.0;
             float3 cloudRadiance = float3(0.0);
-            float3 sunColor = float3(1.0, 0.91, 0.76);
+            float3 sunColor = float3(0.92, 0.84, 0.70);
             float phase = 0.55 + 0.45 * pow(max(dot(ray, sunDir), 0.0), 5.0);
             for (int i = 0; i < viewSteps; ++i) {
                 float t = tEnter + (float(i) + 0.5) * stepLength;
@@ -182,9 +195,9 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
                     float sunVisibility = exp(-density * 0.72);
                     float3 ambientLight = float3(0.43, 0.52, 0.65);
                     float forwardScatter = pow(max(dot(ray, sunDir), 0.0), 10.0);
-                    float3 directLight = sunColor * (0.22 + 0.88 * phase + 0.32 * forwardScatter) * sunVisibility;
-                    float3 silverLining = sunColor * pow(1.0 - sunVisibility, 2.0) * 0.12;
-                    float3 lighting = ambientLight * 0.72 + directLight + silverLining;
+                    float3 directLight = sunColor * (0.15 + 0.52 * phase + 0.18 * forwardScatter) * sunVisibility;
+                    float3 silverLining = sunColor * pow(1.0 - sunVisibility, 2.0) * 0.065;
+                    float3 lighting = ambientLight * 0.68 + directLight + silverLining;
                     float alpha = 1.0 - exp(-density * stepLength * 0.075);
                     float haze = 1.0 - exp(-t * 0.00042);
                     float3 aerialLight = mix(lighting, float3(0.67, 0.78, 0.88), haze * 0.55);
@@ -228,8 +241,8 @@ fragment float4 sceneFragment(
 
     float skyFactor = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
     float3 skyIrradiance = mix(float3(0.24, 0.25, 0.27), float3(0.48, 0.59, 0.72), skyFactor);
-    float3 sunColor = float3(1.0, 0.93, 0.80);
-    float3 direct = sunColor * ndotl * shadow * 1.35;
+    float3 sunColor = float3(0.90, 0.84, 0.73);
+    float3 direct = sunColor * ndotl * shadow * 0.92;
     float3 ambient = skyIrradiance * 0.72;
     float3 color = albedo * (ambient + direct);
 
@@ -357,8 +370,8 @@ kernel void finalComposite(texture2d<float, access::sample> scene [[texture(0)]]
     if(gid.x>=output.get_width()||gid.y>=output.get_height()) return;
     float2 uv=(float2(gid)+0.5)/float2(output.get_width(),output.get_height());
     float3 hdr=scene.sample(linearSampler,uv).rgb;
-    float3 bloomColor=bloom.sample(linearSampler,uv).rgb*0.72;
-    float3 flareColor=flare.sample(linearSampler,uv).rgb*0.8;
+    float3 bloomColor=bloom.sample(linearSampler,uv).rgb*0.42;
+    float3 flareColor=flare.sample(linearSampler,uv).rgb*0.38;
     float3 mapped=acesToneMap(hdr+bloomColor+flareColor);
     output.write(float4(linearToSRGB(mapped),1.0),gid);
 }
