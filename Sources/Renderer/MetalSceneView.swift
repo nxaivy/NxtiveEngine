@@ -17,6 +17,6 @@ struct MetalSceneView: UIViewRepresentable {
     func updateUIView(_ uiView: MTKView, context: Context) {}
 
     func makeCoordinator() -> Renderer {
-        Renderer()!
+        Renderer()
     }
 }
