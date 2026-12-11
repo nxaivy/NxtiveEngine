@@ -228,3 +228,117 @@ fragment float4 sceneFragment(
     color = color / (1.0 + color);
     return float4(color, 1.0);
 }
+
+
+// MARK: - HDR post processing
+struct PostVertexOut { float4 position [[position]]; float2 uv; };
+
+kernel void bloomDownsample(texture2d<float, access::read> source [[texture(0)]],
+                            texture2d<float, access::write> destination [[texture(1)]],
+                            constant float &threshold [[buffer(0)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= destination.get_width() || gid.y >= destination.get_height()) return;
+    uint2 base = gid * 2;
+    float3 sum = float3(0.0);
+    float weightSum = 0.0;
+    for (uint y=0; y<2; ++y) for (uint x=0; x<2; ++x) {
+        uint2 p = min(base + uint2(x,y), uint2(source.get_width()-1, source.get_height()-1));
+        float3 c = source.read(p).rgb;
+        float lum = max(max(c.r,c.g),c.b);
+        if (threshold > 0.0) {
+            float knee = threshold * 0.5;
+            float soft = clamp(lum - threshold + knee, 0.0, 2.0*knee);
+            soft = soft * soft / max(4.0*knee, 0.0001);
+            float contribution = max(lum-threshold, soft) / max(lum, 0.0001);
+            c *= contribution;
+        }
+        // Karis weighting suppresses isolated bright samples before they alias into lower mips.
+        float karis = 1.0 / (1.0 + max(max(c.r,c.g),c.b));
+        sum += c * karis;
+        weightSum += karis;
+    }
+    destination.write(float4(sum / max(weightSum,0.0001),1.0),gid);
+}
+
+kernel void bloomUpsample(texture2d<float, access::read> low [[texture(0)]],
+                          texture2d<float, access::read> high [[texture(1)]],
+                          texture2d<float, access::write> output [[texture(2)]],
+                          sampler linearSampler [[sampler(0)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
+    float2 uv = (float2(gid)+0.5)/float2(output.get_width(),output.get_height());
+    float2 texel = 1.0/float2(high.get_width(),high.get_height());
+    float3 tent = high.sample(linearSampler,uv).rgb * 4.0;
+    tent += high.sample(linearSampler,uv+float2(texel.x,0)).rgb;
+    tent += high.sample(linearSampler,uv-float2(texel.x,0)).rgb;
+    tent += high.sample(linearSampler,uv+float2(0,texel.y)).rgb;
+    tent += high.sample(linearSampler,uv-float2(0,texel.y)).rgb;
+    tent += high.sample(linearSampler,uv+texel).rgb * 0.5;
+    tent += high.sample(linearSampler,uv-texel).rgb * 0.5;
+    tent += high.sample(linearSampler,uv+float2(texel.x,-texel.y)).rgb * 0.5;
+    tent += high.sample(linearSampler,uv+float2(-texel.x,texel.y)).rgb * 0.5;
+    float3 bloom = tent / 10.0 + low.read(min(gid,uint2(low.get_width()-1,low.get_height()-1))).rgb;
+    output.write(float4(bloom,1.0),gid);
+}
+
+kernel void lensFlare(texture2d<float, access::sample> source [[texture(0)]],
+                      texture2d<float, access::write> output [[texture(1)]],
+                      sampler linearSampler [[sampler(0)]],
+                      uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
+    float2 uv=(float2(gid)+0.5)/float2(output.get_width(),output.get_height());
+    float2 center=float2(0.5);
+    float2 v=center-uv;
+    float3 ghosts=float3(0.0);
+    constexpr float positions[4]={-0.65,-0.32,0.32,0.68};
+    for(uint i=0;i<4;++i) {
+        float2 guv=uv+v*positions[i];
+        float2 ca=float2(0.0018+float(i)*0.0007,0.0);
+        float r=source.sample(linearSampler,guv+ca).r;
+        float g=source.sample(linearSampler,guv).g;
+        float b=source.sample(linearSampler,guv-ca).b;
+        float falloff=pow(saturate(1.0-length(guv-center)*1.35),3.0);
+        ghosts += float3(r,g,b)*falloff*0.18;
+    }
+    float radial=length(v);
+    float halo=exp(-pow((radial-0.24)/0.055,2.0))*0.16;
+    float star=pow(saturate(1.0-abs(v.x*v.y)*85.0),12.0)*0.035;
+    float3 centerGlow=source.sample(linearSampler,center).rgb*exp(-radial*13.0)*0.10;
+    output.write(float4(ghosts+halo*float3(1.0,0.72,0.48)+star+centerGlow,1.0),gid);
+}
+
+kernel void lensFlareBlur(texture2d<float, access::read> source [[texture(0)]],
+                          texture2d<float, access::write> output [[texture(1)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    if(gid.x>=output.get_width()||gid.y>=output.get_height()) return;
+    float3 sum=float3(0.0); float total=0.0;
+    constexpr float weights[5]={1.0,4.0,6.0,4.0,1.0};
+    for(int y=-2;y<=2;++y) for(int x=-2;x<=2;++x) {
+        uint2 p=uint2(clamp(int2(gid)+int2(x,y),int2(0),int2(source.get_width()-1,source.get_height()-1)));
+        float w=weights[x+2]*weights[y+2];
+        sum+=source.read(p).rgb*w; total+=w;
+    }
+    output.write(float4(sum/total,1.0),gid);
+}
+
+inline float3 acesToneMap(float3 x) {
+    return saturate((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14));
+}
+inline float3 linearToSRGB(float3 x) {
+    x=max(x,0.0);
+    return select(12.92*x,1.055*pow(x,1.0/2.4)-0.055,x>0.0031308);
+}
+kernel void finalComposite(texture2d<float, access::sample> scene [[texture(0)]],
+                           texture2d<float, access::sample> bloom [[texture(1)]],
+                           texture2d<float, access::sample> flare [[texture(2)]],
+                           texture2d<float, access::write> output [[texture(3)]],
+                           sampler linearSampler [[sampler(0)]],
+                           uint2 gid [[thread_position_in_grid]]) {
+    if(gid.x>=output.get_width()||gid.y>=output.get_height()) return;
+    float2 uv=(float2(gid)+0.5)/float2(output.get_width(),output.get_height());
+    float3 hdr=scene.sample(linearSampler,uv).rgb;
+    float3 bloomColor=bloom.sample(linearSampler,uv).rgb*0.72;
+    float3 flareColor=flare.sample(linearSampler,uv).rgb*0.8;
+    float3 mapped=acesToneMap(hdr+bloomColor+flareColor);
+    output.write(float4(linearToSRGB(mapped),1.0),gid);
+}
