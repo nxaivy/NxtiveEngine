@@ -28,14 +28,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let vertexCount: Int
     private let lightDirection = simd_normalize(SIMD3<Float>(-0.48, 0.82, -0.31))
 
-    init?() {
+    override init() {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary(),
               let mainVertex = library.makeFunction(name: "sceneVertex"),
               let mainFragment = library.makeFunction(name: "sceneFragment"),
               let shadowVertex = library.makeFunction(name: "shadowVertex") else {
-            return nil
+            fatalError("Metal initialization failed")
         }
 
         self.device = device
@@ -46,7 +46,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let vertexBuffer = device.makeBuffer(bytes: mesh,
                                                    length: mesh.count * MemoryLayout<Vertex>.stride,
                                                    options: .storageModeShared) else {
-            return nil
+            fatalError("Metal initialization failed")
         }
         self.vertices = vertexBuffer
 
@@ -55,7 +55,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         shadowDescriptor.usage = [.renderTarget, .shaderRead]
         shadowDescriptor.storageMode = .private
         guard let shadowTexture = device.makeTexture(descriptor: shadowDescriptor) else {
-            return nil
+            fatalError("Metal initialization failed")
         }
         self.shadowTexture = shadowTexture
 
@@ -67,7 +67,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         mainDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
         mainDescriptor.depthAttachmentPixelFormat = .depth32Float
         guard let mainPipeline = try? device.makeRenderPipelineState(descriptor: mainDescriptor) else {
-            return nil
+            fatalError("Metal initialization failed")
         }
         self.mainPipeline = mainPipeline
 
@@ -77,7 +77,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         shadowDescriptorPipeline.vertexDescriptor = Self.vertexDescriptor()
         shadowDescriptorPipeline.depthAttachmentPixelFormat = .depth32Float
         guard let shadowPipeline = try? device.makeRenderPipelineState(descriptor: shadowDescriptorPipeline) else {
-            return nil
+            fatalError("Metal initialization failed")
         }
         self.shadowPipeline = shadowPipeline
 
@@ -85,7 +85,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         depthDescriptor.depthCompareFunction = .less
         depthDescriptor.isDepthWriteEnabled = true
         guard let depthState = device.makeDepthStencilState(descriptor: depthDescriptor) else {
-            return nil
+            fatalError("Metal initialization failed")
         }
         self.depthState = depthState
         self.shadowDepthState = depthState
@@ -98,7 +98,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         samplerDescriptor.sAddressMode = .clampToEdge
         samplerDescriptor.tAddressMode = .clampToEdge
         guard let sampler = device.makeSamplerState(descriptor: samplerDescriptor) else {
-            return nil
+            fatalError("Metal initialization failed")
         }
         self.shadowSampler = sampler
 
