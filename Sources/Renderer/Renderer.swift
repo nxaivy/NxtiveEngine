@@ -57,6 +57,24 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.device = device
         self.commandQueue = queue
 
+        guard let noiseFunction = library.makeFunction(name: "generateCloudNoise"),
+              let noisePipeline = try? device.makeComputePipelineState(function: noiseFunction) else {
+            fatalError("Cloud noise pipeline initialization failed")
+        }
+        let noiseDescriptor = MTLTextureDescriptor.texture3DDescriptor(pixelFormat: .rgba8Unorm, width: 64, height: 64, depth: 64, mipmapped: false)
+        noiseDescriptor.usage = [.shaderRead, .shaderWrite]
+        noiseDescriptor.storageMode = .private
+        guard let noiseTexture = device.makeTexture(descriptor: noiseDescriptor) else { fatalError("Cloud noise texture initialization failed") }
+        self.cloudNoiseTexture = noiseTexture
+        let noiseSamplerDescriptor = MTLSamplerDescriptor()
+        noiseSamplerDescriptor.minFilter = .linear
+        noiseSamplerDescriptor.magFilter = .linear
+        noiseSamplerDescriptor.sAddressMode = .repeat
+        noiseSamplerDescriptor.tAddressMode = .repeat
+        noiseSamplerDescriptor.rAddressMode = .repeat
+        guard let noiseSampler = device.makeSamplerState(descriptor: noiseSamplerDescriptor) else { fatalError("Cloud noise sampler initialization failed") }
+        self.cloudNoiseSampler = noiseSampler
+        
         let mesh = Self.makeSceneVertices()
         self.vertexCount = mesh.count
         guard let vertexBuffer = device.makeBuffer(bytes: mesh,
@@ -140,6 +158,20 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.shadowSampler = sampler
 
         super.init()
+
+        // Generate the tileable 3D Perlin-Worley cloud volume once on the GPU.
+        guard let noiseCommand = queue.makeCommandBuffer(),
+              let noiseEncoder = noiseCommand.makeComputeCommandEncoder() else { fatalError("Cloud noise generation failed") }
+        noiseEncoder.label = "Generate 3D cloud density volume"
+        noiseEncoder.setComputePipelineState(noisePipeline)
+        noiseEncoder.setTexture(noiseTexture, index: 0)
+        let threadWidth = noisePipeline.threadExecutionWidth
+        let threadHeight = max(1, noisePipeline.maxTotalThreadsPerThreadgroup / threadWidth)
+        noiseEncoder.dispatchThreads(MTLSize(width: 64, height: 64, depth: 64),
+                                     threadsPerThreadgroup: MTLSize(width: threadWidth, height: threadHeight, depth: 1))
+        noiseEncoder.endEncoding()
+        noiseCommand.commit()
+        noiseCommand.waitUntilCompleted()
     }
 
 
@@ -238,6 +270,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 encoder.setDepthStencilState(skyDepthState)
                 encoder.setCullMode(.none)
                 encoder.setFragmentBytes(&skyUniforms, length: MemoryLayout<SkyUniforms>.stride, index: 0)
+                encoder.setFragmentTexture(cloudNoiseTexture, index: 0)
+                encoder.setFragmentSamplerState(cloudNoiseSampler, index: 0)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
 
