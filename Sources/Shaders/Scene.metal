@@ -94,21 +94,34 @@ float noise3D(float3 p) {
     return mix(z0,z1,f.z);
 }
 float cloudDensity(float3 p, texture3d<float> volume, sampler volumeSampler) {
- // Weather fields create broad clearings and clusters; domain warping breaks up repeated bands.
- float3 weatherP = p * float3(0.0017, 0.0032, 0.0017);
- float warp = noise3D(weatherP * 2.1) - 0.5;
- float3 q = p + float3(warp * 38.0, warp * 10.0, noise3D(weatherP * 1.7 + 8.3) * 34.0);
- float3 uvw = fract(q * float3(0.012, 0.030, 0.012));
- float4 n = volume.sample(volumeSampler, uvw);
- float macro = noise3D(p * float3(0.0022, 0.006, 0.0022));
- float coverage = smoothstep(0.24, 0.76, macro);
- float worley = n.g * 0.56 + n.b * 0.29 + n.a * 0.15;
- float detail = n.b * 0.62 + n.a * 0.38;
- float shape = n.r - (1.0 - worley) * 0.30 - (1.0 - detail) * 0.09;
- shape += (coverage - 0.48) * 0.34;
- float h = clamp((p.y - 75.0) / 70.0, 0.0, 1.0);
- float profile = smoothstep(0.015, 0.20, h) * (1.0 - smoothstep(0.70, 1.0, h));
- return smoothstep(0.39, 0.63, shape) * profile;
+    // A low-frequency weather field creates separated cloud banks and clear-sky gaps.
+    // The 3D volume supplies the billowy interior and eroded cumulus edges.
+    float2 xz = p.xz;
+    float weatherA = noise3D(float3(xz * 0.00125, 17.3));
+    float weatherB = noise3D(float3(xz * 0.0028 + 31.7, 4.1));
+    float weather = weatherA * 0.72 + weatherB * 0.28;
+    float coverage = smoothstep(0.43, 0.66, weather);
+
+    float3 volumeUV = fract(p * float3(0.0105, 0.024, 0.0105));
+    float4 n = volume.sample(volumeSampler, volumeUV);
+
+    // Perlin gives the broad body; inverted Worley channels carve rounded,
+    // cauliflower-like lobes instead of producing a continuous sheet.
+    float billows = n.r * 0.58 + (1.0 - n.g) * 0.27 + (1.0 - n.b) * 0.15;
+    float erosion = (1.0 - n.a) * 0.10;
+    float shape = billows - erosion;
+    shape -= (1.0 - coverage) * 0.48;
+
+    float h = clamp((p.y - 78.0) / 76.0, 0.0, 1.0);
+    float baseProfile = smoothstep(0.015, 0.19, h);
+    // A noisy, uneven cap gives each formation its own tower height.
+    float capNoise = noise3D(float3(xz * 0.0042, 8.7));
+    float capHeight = mix(0.58, 0.98, capNoise);
+    float topProfile = 1.0 - smoothstep(capHeight - 0.10, capHeight + 0.035, h);
+    float verticalProfile = baseProfile * topProfile;
+
+    float body = smoothstep(0.43, 0.68, shape);
+    return body * coverage * verticalProfile;
 }
 
 fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &uniforms [[buffer(0)]], texture3d<float> cloudNoise [[texture(0)]], sampler cloudNoiseSampler [[sampler(0)]]) {
@@ -158,13 +171,10 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
                 float3 samplePosition = uniforms.cameraPosition.xyz + ray * t;
                 float density = cloudDensity(samplePosition, cloudNoise, cloudNoiseSampler);
                 if (density > 0.002) {
-                    // Multi-distance sun probes produce more believable cloud self-shadowing and silver lining.
-                    float lightDensity = 0.0;
-                    lightDensity += cloudDensity(samplePosition + sunDir * 2.5, cloudNoise, cloudNoiseSampler) * 0.50;
-                    lightDensity += cloudDensity(samplePosition + sunDir * 6.0, cloudNoise, cloudNoiseSampler) * 0.32;
-                    lightDensity += cloudDensity(samplePosition + sunDir * 11.0, cloudNoise, cloudNoiseSampler) * 0.18;
+                    // Local extinction approximation: keeps directional cloud shading
+                    // without evaluating three extra procedural density samples per step.
                     float powder = 1.0 - exp(-density * 1.8);
-                    float sunVisibility = exp(-lightDensity * 1.65);
+                    float sunVisibility = exp(-density * 0.72);
                     float3 ambientLight = float3(0.43, 0.52, 0.65);
                     float forwardScatter = pow(max(dot(ray, sunDir), 0.0), 10.0);
                     float3 directLight = sunColor * (0.22 + 0.88 * phase + 0.32 * forwardScatter) * sunVisibility;
