@@ -48,9 +48,9 @@ vertex SkyOut skyVertex(uint vertexID [[vertex_id]]) {
 }
 
 float hash3(float3 p) {
-    p = fract(p * 0.3183099 + float3(0.1, 0.2, 0.3));
-    p *= 17.0;
-    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
 }
 float noise3D(float3 p) {
     float3 i = floor(p);
@@ -69,15 +69,28 @@ float noise3D(float3 p) {
     return mix(z0,z1,f.z);
 }
 float cloudDensity(float3 p, bool detailed) {
-    float3 q = p * float3(0.19, 0.29, 0.19);
-    float broad = noise3D(q) * 0.57
-                + noise3D(q * 2.03 + 13.7) * 0.29
-                + noise3D(q * 4.07 + 31.4) * 0.14;
-    float erosion = detailed ? noise3D(q * 8.1 + 57.2) : 0.5;
-    float height = clamp((p.y - 8.0) / 8.0, 0.0, 1.0);
-    float vertical = smoothstep(0.0, 0.18, height) * (1.0 - smoothstep(0.70, 1.0, height));
-    float shape = broad - 0.13 * (1.0 - erosion);
-    return smoothstep(0.54, 0.69, shape) * vertical;
+    // Low-frequency domain warping creates broad, connected cloud masses.
+    float3 q = p * float3(0.105, 0.19, 0.105);
+    float3 warp = float3(
+        noise3D(q * 0.72 + 7.1),
+        noise3D(q * 0.72 + 19.4),
+        noise3D(q * 0.72 + 37.8)
+    ) - 0.5;
+    q += warp * 0.72;
+
+    float base = noise3D(q);
+    float billows = noise3D(q * 2.15 + 11.7);
+    float detailShape = noise3D(q * 4.3 + 29.1);
+    float broad = base * 0.58 + billows * 0.29 + detailShape * 0.13;
+    float erosion = detailed ? noise3D(q * 7.2 + 51.6) : 0.52;
+
+    // A taller, softer vertical profile avoids a hard horizontal cloud sheet.
+    float height = clamp((p.y - 30.0) / 14.0, 0.0, 1.0);
+    float vertical = smoothstep(0.0, 0.12, height)
+                   * (1.0 - smoothstep(0.72, 1.0, height));
+    float coverage = smoothstep(0.47, 0.66, broad);
+    float shape = coverage - (1.0 - erosion) * (detailed ? 0.19 : 0.10);
+    return smoothstep(0.22, 0.78, shape) * vertical;
 }
 
 fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &uniforms [[buffer(0)]]) {
@@ -102,8 +115,8 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
 
     // True 3D cloud volume: intersect a finite cloud slab, then integrate density along the view ray.
     if (ray.y > 0.015) {
-        constexpr float cloudBase = 8.0;
-        constexpr float cloudTop = 16.0;
+        constexpr float cloudBase = 30.0;
+        constexpr float cloudTop = 44.0;
         float t0 = (cloudBase - uniforms.cameraPosition.y) / ray.y;
         float t1 = (cloudTop - uniforms.cameraPosition.y) / ray.y;
         float tEnter = max(min(t0, t1), 0.0);
@@ -126,11 +139,11 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
                                        + cloudDensity(samplePosition + sunDir * 3.8, false);
                     float powder = 1.0 - exp(-density * 1.8);
                     float sunVisibility = exp(-lightDensity * 1.25);
-                    float3 ambientLight = float3(0.48, 0.57, 0.68);
-                    float3 directLight = sunColor * (0.35 + 1.25 * phase) * sunVisibility;
+                    float3 ambientLight = float3(0.43, 0.52, 0.65);
+                    float3 directLight = sunColor * (0.28 + 0.92 * phase) * sunVisibility;
                     float3 lighting = ambientLight * 0.72 + directLight;
-                    float alpha = 1.0 - exp(-density * stepLength * 0.20);
-                    cloudRadiance += transmittance * alpha * lighting * mix(float3(0.78), float3(1.0), powder);
+                    float alpha = 1.0 - exp(-density * stepLength * 0.115);
+                    cloudRadiance += transmittance * alpha * min(lighting, float3(1.18)) * mix(float3(0.78), float3(1.0), powder);
                     transmittance *= (1.0 - alpha);
                     if (transmittance < 0.025) break;
                 }
