@@ -44,7 +44,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var cameraPitch: Float = 0.62
     private var cameraLookPitch: Float = 0.0
     private var cameraDistance: Float = 13.5
-    private let cameraTarget = SIMD3<Float>(0, 0.65, 0)
+    private var cameraTarget = SIMD3<Float>(0, 0.65, 0)
 
     override init() {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -202,6 +202,19 @@ final class Renderer: NSObject, MTKViewDelegate {
             cameraLock.unlock()
             recognizer.scale = 1
         }
+    }
+
+    func handleJoystick(index: Int, x: Float, y: Float) {
+        cameraLock.lock()
+        if index == 0 {
+            let forward = SIMD3<Float>(-sin(cameraYaw), 0, -cos(cameraYaw))
+            let right = SIMD3<Float>(cos(cameraYaw), 0, -sin(cameraYaw))
+            cameraTarget += (right * x + forward * -y) * 0.10
+        } else {
+            cameraYaw -= x * 0.035
+            cameraLookPitch = min(max(cameraLookPitch - y * 0.028, -1.35), 1.35)
+        }
+        cameraLock.unlock()
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
