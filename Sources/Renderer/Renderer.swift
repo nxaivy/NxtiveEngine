@@ -49,6 +49,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var bloomUp: [MTLTexture] = []
     private var flareTexture: MTLTexture?
     private var flareBlurTexture: MTLTexture?
+    private var finalLDRTexture: MTLTexture?
     private var postSize: CGSize = .zero
     private let vertexCount: Int
     private let lightDirection = simd_normalize(SIMD3<Float>(-0.48, 0.82, -0.31))
@@ -411,6 +412,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let fw = max(1, w / 8), fh = max(1, h / 8)
         flareTexture = makePostTexture(width: fw, height: fh)
         flareBlurTexture = makePostTexture(width: fw, height: fh)
+        finalLDRTexture = makePostTexture(width: w, height: h, format: .bgra8Unorm)
     }
 
     private func dispatch(_ encoder: MTLComputeCommandEncoder, pipeline: MTLComputePipelineState, width: Int, height: Int) {
@@ -422,7 +424,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func encodePostProcessing(commandBuffer: MTLCommandBuffer, hdr: MTLTexture, drawable: CAMetalDrawable) {
-        guard let flareTexture, let flareBlurTexture else { return }
+        guard let flareTexture, let flareBlurTexture, let finalLDRTexture else { return }
         // Progressive Karis-weighted downsample: soft-knee threshold only at the first level.
         for i in bloomDown.indices {
             guard let e = commandBuffer.makeComputeCommandEncoder() else { return }
@@ -438,7 +440,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let e = commandBuffer.makeComputeCommandEncoder() {
             e.label = "Bloom seed"
             e.setTexture(bloomDown[5], index: 0)
-            e.setTexture(bloomUp[5], index: 1)
+            e.setTexture(bloomDown[5], index: 1)
+            e.setTexture(bloomUp[5], index: 2)
             e.setSamplerState(postSampler, index: 0)
             dispatch(e, pipeline: upsamplePipeline, width: bloomUp[5].width, height: bloomUp[5].height)
             e.endEncoding()
@@ -476,10 +479,19 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.setTexture(hdr, index: 0)
             e.setTexture(bloomUp[0], index: 1)
             e.setTexture(flareBlurTexture, index: 2)
-            e.setTexture(drawable.texture, index: 3)
+            e.setTexture(finalLDRTexture, index: 3)
             e.setSamplerState(postSampler, index: 0)
             dispatch(e, pipeline: compositePipeline, width: drawable.texture.width, height: drawable.texture.height)
             e.endEncoding()
+        }
+        if let blit = commandBuffer.makeBlitCommandEncoder() {
+            blit.label = "Present tone-mapped frame"
+            blit.copy(from: finalLDRTexture, sourceSlice: 0, sourceLevel: 0,
+                      sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                      sourceSize: MTLSize(width: finalLDRTexture.width, height: finalLDRTexture.height, depth: 1),
+                      to: drawable.texture, destinationSlice: 0, destinationLevel: 0,
+                      destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+            blit.endEncoding()
         }
     }
 
