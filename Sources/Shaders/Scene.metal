@@ -95,10 +95,11 @@ kernel void generateWeatherMap(texture2d<float, access::write> output [[texture(
     if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
     float2 uv = (float2(gid) + 0.5) / float2(output.get_width(), output.get_height());
     float2 p = uv * 8.0;
-    float2 warp = float2(noise3D(float3(p * 0.7, 3.1)), noise3D(float3(p * 0.7 + 19.7, 8.2))) - 0.5;
-    float broad = noise3D(float3((p + warp * 1.8) * 0.42, 17.0));
-    float detail = noise3D(float3((p + warp * 1.8) * 1.15, 29.0));
-    float type = noise3D(float3((p + warp) * 0.31, 43.0));
+    float2 warp = float2(valueNoise3D(float3(p * 0.7, 0.13), 4), valueNoise3D(float3(p * 0.7 + 19.7, 0.27), 4)) - 0.5;
+    float2 warped = p + warp * 1.8;
+    float broad = valueNoise3D(float3(warped * 0.42, 0.31), 4);
+    float detail = valueNoise3D(float3(warped * 1.15, 0.49), 8);
+    float type = valueNoise3D(float3((p + warp) * 0.31, 0.73), 4);
     output.write(float4(saturate(broad * 0.78 + detail * 0.22), saturate(detail), type, 1.0), gid);
 }
 
@@ -122,6 +123,14 @@ float noise3D(float3 p) {
     float z0 = mix(mix(n000,n100,f.x), mix(n010,n110,f.x), f.y);
     float z1 = mix(mix(n001,n101,f.x), mix(n011,n111,f.x), f.y);
     return mix(z0,z1,f.z);
+}
+float cloudMacroDensity(float3 p, texture2d<float> weatherTexture, sampler weatherSampler) {
+    float2 uv = fract(p.xz * 0.00062 + 0.5);
+    float4 weather = weatherTexture.sample(weatherSampler, uv);
+    float coverage = smoothstep(0.34, 0.68, weather.r);
+    float h = clamp((p.y - 78.0) / 76.0, 0.0, 1.0);
+    float cap = mix(0.58, 0.99, weather.g);
+    return coverage * smoothstep(0.005, 0.12, h) * (1.0 - smoothstep(cap - 0.12, cap + 0.035, h));
 }
 float cloudDensity(float3 p, texture3d<float> volume, texture3d<float> curlTexture, texture2d<float> weatherTexture, sampler volumeSampler, sampler weatherSampler) {
     float2 worldXZ = p.xz;
@@ -214,8 +223,8 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
                 float3 pos=uniforms.cameraPosition.xyz+ray*t;
                 // Coarse empty-space probe: only enter expensive density and lighting when the macro body exists.
                 float3 coarsePos=pos+ray*(stepLength*1.5);
-                float coarse=cloudDensity(coarsePos,cloudNoise,curlNoise,weatherMap,cloudNoiseSampler,cloudNoiseSampler);
-                if(coarse>0.006) {
+                float coarse=cloudMacroDensity(coarsePos,weatherMap,cloudNoiseSampler);
+                if(coarse>0.018) {
                     float density=cloudDensity(pos,cloudNoise,curlNoise,weatherMap,cloudNoiseSampler,cloudNoiseSampler);
                     if(density>0.002) {
                         float height=saturate((pos.y-cloudBase)/(cloudTop-cloudBase));
