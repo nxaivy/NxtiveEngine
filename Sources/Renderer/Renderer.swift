@@ -42,6 +42,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let cameraLock = NSLock()
     private var cameraYaw: Float = 0.675
     private var cameraPitch: Float = 0.62
+    private var cameraLookPitch: Float = 0.0
     private var cameraDistance: Float = 13.5
     private let cameraTarget = SIMD3<Float>(0, 0.65, 0)
 
@@ -190,7 +191,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         recognizer.setTranslation(.zero, in: recognizer.view)
         cameraLock.lock()
         cameraYaw -= Float(delta.x) * 0.008
-        cameraPitch = min(max(cameraPitch + Float(delta.y) * 0.006, 0.12), 1.38)
+        cameraLookPitch = min(max(cameraLookPitch + Float(delta.y) * 0.008, -1.25), 1.25)
         cameraLock.unlock()
     }
 
@@ -214,6 +215,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         cameraLock.lock()
         let yaw = cameraYaw
         let pitch = cameraPitch
+        let lookPitch = cameraLookPitch
         let distance = cameraDistance
         cameraLock.unlock()
         let horizontalDistance = cos(pitch) * distance
@@ -221,9 +223,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             sin(yaw) * horizontalDistance,
             sin(pitch) * distance,
             cos(yaw) * horizontalDistance)
+        // Orbit around the scene horizontally, while allowing independent vertical look
+        // so the camera can aim above the horizon and inspect the sun/cloud lighting.
+        let lookTarget = cameraTarget + SIMD3<Float>(0, tan(lookPitch) * distance, 0)
         let cameraView = Self.lookAt(
             eye: cameraEye,
-            target: cameraTarget,
+            target: lookTarget,
             up: SIMD3<Float>(0, 1, 0))
         let cameraProjection = Self.perspective(
             fovY: 52 * .pi / 180, aspect: aspect, near: 0.1, far: 100)
