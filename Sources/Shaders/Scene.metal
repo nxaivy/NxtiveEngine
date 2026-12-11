@@ -94,15 +94,21 @@ float noise3D(float3 p) {
     return mix(z0,z1,f.z);
 }
 float cloudDensity(float3 p, texture3d<float> volume, sampler volumeSampler) {
- // Keep the volume close to isotropic; the old 7x vertical stretch caused ribbon-like clouds.
- float3 uvw=fract(p*float3(0.012,0.030,0.012));
- float4 n=volume.sample(volumeSampler,uvw);
- float worley=n.g*0.625+n.b*0.25+n.a*0.125;
- float detail=n.b*0.65+n.a*0.35;
- float shape=n.r-(1.0-worley)*0.28-(1.0-detail)*0.075;
- float h=clamp((p.y-75.0)/70.0,0.0,1.0);
- float vertical=smoothstep(0.015,0.16,h)*(1.0-smoothstep(0.68,1.0,h));
- return smoothstep(0.43,0.62,shape)*vertical;
+ // Weather fields create broad clearings and clusters; domain warping breaks up repeated bands.
+ float3 weatherP = p * float3(0.0017, 0.0032, 0.0017);
+ float warp = noise3D(weatherP * 2.1) - 0.5;
+ float3 q = p + float3(warp * 38.0, warp * 10.0, noise3D(weatherP * 1.7 + 8.3) * 34.0);
+ float3 uvw = fract(q * float3(0.012, 0.030, 0.012));
+ float4 n = volume.sample(volumeSampler, uvw);
+ float macro = noise3D(p * float3(0.0022, 0.006, 0.0022));
+ float coverage = smoothstep(0.24, 0.76, macro);
+ float worley = n.g * 0.56 + n.b * 0.29 + n.a * 0.15;
+ float detail = n.b * 0.62 + n.a * 0.38;
+ float shape = n.r - (1.0 - worley) * 0.30 - (1.0 - detail) * 0.09;
+ shape += (coverage - 0.48) * 0.34;
+ float h = clamp((p.y - 75.0) / 70.0, 0.0, 1.0);
+ float profile = smoothstep(0.015, 0.20, h) * (1.0 - smoothstep(0.70, 1.0, h));
+ return smoothstep(0.39, 0.63, shape) * profile;
 }
 
 fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &uniforms [[buffer(0)]], texture3d<float> cloudNoise [[texture(0)]], sampler cloudNoiseSampler [[sampler(0)]]) {
@@ -124,9 +130,11 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
     sky += float3(1.0, 0.72, 0.43) * sunScatter;
     // Stable sun disk plus a broad atmospheric aureole (the old reversed smoothstep was undefined).
     float disk = 1.0 - smoothstep(cos(0.004), cos(0.010), mu);
-    float innerGlow = exp(-max(1.0 - mu, 0.0) * 1500.0);
-    float outerGlow = exp(-max(1.0 - mu, 0.0) * 95.0);
-    sky += float3(1.0, 0.78, 0.52) * (innerGlow * 0.22 + outerGlow * 0.075);
+    float innerGlow = exp(-max(1.0 - mu, 0.0) * 1900.0);
+    float midGlow = exp(-max(1.0 - mu, 0.0) * 300.0);
+    float outerGlow = exp(-max(1.0 - mu, 0.0) * 52.0);
+    float haloRing = exp(-pow((1.0 - mu - 0.018) / 0.012, 2.0));
+    sky += float3(1.0, 0.76, 0.48) * (innerGlow * 0.48 + midGlow * 0.22 + outerGlow * 0.15 + haloRing * 0.035);
     sky = mix(sky, float3(1.0, 0.94, 0.82), disk);
 
     // True 3D cloud volume: intersect a finite cloud slab, then integrate density along the view ray.
@@ -163,7 +171,9 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
                     float3 silverLining = sunColor * pow(1.0 - sunVisibility, 2.0) * 0.12;
                     float3 lighting = ambientLight * 0.72 + directLight + silverLining;
                     float alpha = 1.0 - exp(-density * stepLength * 0.075);
-                    cloudRadiance += transmittance * alpha * min(lighting, float3(1.18)) * mix(float3(0.78), float3(1.0), powder);
+                    float haze = 1.0 - exp(-t * 0.00042);
+                    float3 aerialLight = mix(lighting, float3(0.67, 0.78, 0.88), haze * 0.55);
+                    cloudRadiance += transmittance * alpha * min(aerialLight, float3(1.18)) * mix(float3(0.78), float3(1.0), powder);
                     transmittance *= (1.0 - alpha);
                     if (transmittance < 0.025) break;
                 }
