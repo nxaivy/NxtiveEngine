@@ -135,7 +135,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
     float outerGlow = exp(-max(1.0 - mu, 0.0) * 52.0);
     float haloRing = exp(-pow((1.0 - mu - 0.018) / 0.012, 2.0));
     sky += float3(1.0, 0.76, 0.48) * (innerGlow * 0.48 + midGlow * 0.22 + outerGlow * 0.15 + haloRing * 0.035);
-    sky = mix(sky, float3(1.0, 0.94, 0.82), disk);
+    sky = mix(sky, float3(12.0, 10.8, 8.8), disk);
 
     // True 3D cloud volume: intersect a finite cloud slab, then integrate density along the view ray.
     if (ray.y > 0.015) {
@@ -260,8 +260,8 @@ kernel void bloomDownsample(texture2d<float, access::read> source [[texture(0)]]
     destination.write(float4(sum / max(weightSum,0.0001),1.0),gid);
 }
 
-kernel void bloomUpsample(texture2d<float, access::read> low [[texture(0)]],
-                          texture2d<float, access::read> high [[texture(1)]],
+kernel void bloomUpsample(texture2d<float, access::sample> low [[texture(0)]],
+                          texture2d<float, access::sample> high [[texture(1)]],
                           texture2d<float, access::write> output [[texture(2)]],
                           sampler linearSampler [[sampler(0)]],
                           uint2 gid [[thread_position_in_grid]]) {
@@ -277,7 +277,7 @@ kernel void bloomUpsample(texture2d<float, access::read> low [[texture(0)]],
     tent += high.sample(linearSampler,uv-texel).rgb * 0.5;
     tent += high.sample(linearSampler,uv+float2(texel.x,-texel.y)).rgb * 0.5;
     tent += high.sample(linearSampler,uv+float2(-texel.x,texel.y)).rgb * 0.5;
-    float3 bloom = tent / 10.0 + low.read(min(gid,uint2(low.get_width()-1,low.get_height()-1))).rgb;
+    float3 bloom = tent / 10.0 + low.sample(linearSampler,uv).rgb;
     output.write(float4(bloom,1.0),gid);
 }
 
