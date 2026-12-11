@@ -101,6 +101,8 @@ float cloudDensity(float3 p, texture3d<float> volume, sampler volumeSampler) {
     float weatherB = noise3D(float3(xz * 0.0028 + 31.7, 4.1));
     float weather = weatherA * 0.72 + weatherB * 0.28;
     float coverage = smoothstep(0.43, 0.66, weather);
+    // Reject empty weather cells before the expensive 3D volume lookup and detail noise.
+    if (coverage < 0.035) return 0.0;
 
     float3 volumeUV = fract(p * float3(0.0105, 0.024, 0.0105));
     float4 n = volume.sample(volumeSampler, volumeUV);
@@ -141,14 +143,17 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
     float miePhase = (1.0 - g*g) / pow(max(1.0 + g*g - 2.0*g*mu, 0.025), 1.5);
     float sunScatter = rayleighPhase * 0.025 + miePhase * 0.0018;
     sky += float3(1.0, 0.72, 0.43) * sunScatter;
-    // Stable sun disk plus a broad atmospheric aureole (the old reversed smoothstep was undefined).
-    float disk = 1.0 - smoothstep(cos(0.004), cos(0.010), mu);
-    float innerGlow = exp(-max(1.0 - mu, 0.0) * 1900.0);
-    float midGlow = exp(-max(1.0 - mu, 0.0) * 300.0);
-    float outerGlow = exp(-max(1.0 - mu, 0.0) * 52.0);
-    float haloRing = exp(-pow((1.0 - mu - 0.018) / 0.012, 2.0));
-    sky += float3(1.0, 0.76, 0.48) * (innerGlow * 0.48 + midGlow * 0.22 + outerGlow * 0.15 + haloRing * 0.035);
-    sky = mix(sky, float3(12.0, 10.8, 8.8), disk);
+    // Use angular distance so the disk edge is well-defined (smoothstep edges stay ordered).
+    // Slightly enlarge the apparent disk and broaden its high-energy glare.
+    float sunAngle = acos(clamp(mu, -1.0, 1.0));
+    float disk = 1.0 - smoothstep(0.012, 0.022, sunAngle);
+    float innerGlow = exp(-sunAngle * 105.0);
+    float midGlow = exp(-sunAngle * 34.0);
+    float outerGlow = exp(-sunAngle * 12.0);
+    float haloRing = exp(-pow((sunAngle - 0.075) / 0.035, 2.0));
+    float glare = exp(-sunAngle * 5.5);
+    sky += float3(1.0, 0.76, 0.48) * (innerGlow * 0.72 + midGlow * 0.30 + outerGlow * 0.22 + haloRing * 0.075 + glare * 0.045);
+    sky = mix(sky, float3(16.0, 14.0, 11.5), disk);
 
     // True 3D cloud volume: intersect a finite cloud slab, then integrate density along the view ray.
     if (ray.y > 0.015) {
@@ -160,7 +165,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
         float tExit = max(t0, t1);
         if (tExit > tEnter && tEnter < 900.0) {
             float segmentLength = min(tExit - tEnter, 900.0);
-            constexpr int viewSteps = 48;
+            constexpr int viewSteps = 32;
             float stepLength = segmentLength / float(viewSteps);
             float transmittance = 1.0;
             float3 cloudRadiance = float3(0.0);
@@ -185,7 +190,7 @@ fragment float4 skyFragment(SkyOut in [[stage_in]], constant SkyUniforms &unifor
                     float3 aerialLight = mix(lighting, float3(0.67, 0.78, 0.88), haze * 0.55);
                     cloudRadiance += transmittance * alpha * min(aerialLight, float3(1.18)) * mix(float3(0.78), float3(1.0), powder);
                     transmittance *= (1.0 - alpha);
-                    if (transmittance < 0.025) break;
+                    if (transmittance < 0.10) break;
                 }
             }
             sky = sky * transmittance + cloudRadiance;
