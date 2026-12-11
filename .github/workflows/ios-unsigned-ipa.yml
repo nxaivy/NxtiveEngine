@@ -5,15 +5,31 @@ on:
   push:
     branches: [main]
 
+# Keep only the newest build for this branch.
+concurrency:
+  group: nxtiveengine-ios-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
       - name: Show Xcode version
         run: xcodebuild -version
+
+      - name: Restore Xcode and SwiftPM caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            build
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/org.swift.swiftpm
+          key: ${{ runner.os }}-${{ runner.arch }}-xcode15-${{ hashFiles('**/*.xcodeproj/project.pbxproj', '**/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-xcode15-
 
       - name: Build for iPhone and iPad
         run: |
