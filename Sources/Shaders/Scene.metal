@@ -73,6 +73,7 @@ kernel void generateCloudNoise(texture3d<float, access::write> output [[texture(
  output.write(float4(perlin,worley3D(p,8),worley3D(p,16),worley3D(p,32)),gid);
 }
 
+float noise3D(float3 p);
 kernel void generateCurlNoise(texture3d<float, access::write> output [[texture(0)]], uint3 gid [[thread_position_in_grid]]) {
     if (gid.x >= output.get_width() || gid.y >= output.get_height() || gid.z >= output.get_depth()) return;
     float3 p = (float3(gid) + 0.5) / float3(output.get_width(), output.get_height(), output.get_depth());
