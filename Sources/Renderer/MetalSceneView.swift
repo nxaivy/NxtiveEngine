@@ -27,6 +27,7 @@ private final class CameraJoystick: UIView {
 
     @objc private func drag(_ gesture: UIPanGestureRecognizer) {
         let delta = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
         let radius: CGFloat = 25
         let x = max(-radius, min(radius, delta.x))
         let y = max(-radius, min(radius, delta.y))
