@@ -16,11 +16,19 @@ private struct FrameUniforms {
     var lightDirection: SIMD4<Float>
 }
 
+private struct SkyUniforms {
+    var inverseViewProjection: simd_float4x4
+    var cameraPosition: SIMD4<Float>
+    var sunDirection: SIMD4<Float>
+}
+
 final class Renderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let mainPipeline: MTLRenderPipelineState
+    private let skyPipeline: MTLRenderPipelineState
     private let shadowPipeline: MTLRenderPipelineState
+    private let skyDepthState: MTLDepthStencilState
     private let depthState: MTLDepthStencilState
     private let shadowDepthState: MTLDepthStencilState
     private let shadowSampler: MTLSamplerState
@@ -40,6 +48,8 @@ final class Renderer: NSObject, MTKViewDelegate {
               let library = device.makeDefaultLibrary(),
               let mainVertex = library.makeFunction(name: "sceneVertex"),
               let mainFragment = library.makeFunction(name: "sceneFragment"),
+              let skyVertex = library.makeFunction(name: "skyVertex"),
+              let skyFragment = library.makeFunction(name: "skyFragment"),
               let shadowVertex = library.makeFunction(name: "shadowVertex") else {
             fatalError("Metal initialization failed")
         }
@@ -77,6 +87,17 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         self.mainPipeline = mainPipeline
 
+        let skyDescriptor = MTLRenderPipelineDescriptor()
+        skyDescriptor.label = "Procedural sky with volumetric-style clouds"
+        skyDescriptor.vertexFunction = skyVertex
+        skyDescriptor.fragmentFunction = skyFragment
+        skyDescriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        skyDescriptor.depthAttachmentPixelFormat = .depth32Float
+        guard let skyPipeline = try? device.makeRenderPipelineState(descriptor: skyDescriptor) else {
+            fatalError("Metal sky pipeline initialization failed")
+        }
+        self.skyPipeline = skyPipeline
+
         let shadowDescriptorPipeline = MTLRenderPipelineDescriptor()
         shadowDescriptorPipeline.label = "Directional shadow-map pipeline"
         shadowDescriptorPipeline.vertexFunction = shadowVertex
@@ -95,6 +116,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         self.depthState = depthState
         self.shadowDepthState = depthState
+
+        let skyDepthDescriptor = MTLDepthStencilDescriptor()
+        skyDepthDescriptor.depthCompareFunction = .always
+        skyDepthDescriptor.isDepthWriteEnabled = false
+        guard let skyDepthState = device.makeDepthStencilState(descriptor: skyDepthDescriptor) else {
+            fatalError("Metal sky depth state initialization failed")
+        }
+        self.skyDepthState = skyDepthState
 
         let samplerDescriptor = MTLSamplerDescriptor()
         samplerDescriptor.minFilter = .linear
@@ -165,6 +194,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             left: -13, right: 13, bottom: -13, top: 13, near: 0.1, far: 55)
         let lightVP = lightProjection * lightView
 
+        let inverseViewProjection = simd_inverse(cameraVP)
+        var skyUniforms = SkyUniforms(
+            inverseViewProjection: inverseViewProjection,
+            cameraPosition: SIMD4<Float>(cameraEye.x, cameraEye.y, cameraEye.z, 1),
+            sunDirection: SIMD4<Float>(lightDirection.x, lightDirection.y, lightDirection.z, 0))
+
         let planeModel = matrix_identity_float4x4
         let pillarModel = Self.translation(SIMD3<Float>(0, 1.8, 0))
 
@@ -195,7 +230,13 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         mainPass.colorAttachments[0].clearColor = MTLClearColor(red: 0.49, green: 0.68, blue: 0.82, alpha: 1)
         if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: mainPass) {
-            encoder.label = "Lit scene pass"
+            encoder.label = "Sky and lit scene pass"
+            encoder.setRenderPipelineState(skyPipeline)
+            encoder.setDepthStencilState(skyDepthState)
+            encoder.setCullMode(.none)
+            encoder.setFragmentBytes(&skyUniforms, length: MemoryLayout<SkyUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+
             encoder.setRenderPipelineState(mainPipeline)
             encoder.setDepthStencilState(depthState)
             encoder.setFrontFacing(.counterClockwise)
